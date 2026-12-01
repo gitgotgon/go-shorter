@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,12 +17,23 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
-		log.Fatal(err)
+	logger := slog.New(
+		slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+			Level: slog.LevelInfo,
+		}),
+	)
+
+	// Errors in run() propogate to here to be logged
+	// wrap errors as they travel up the call stack, and log them once at the appropriate boundary.
+	if err := run(logger); err != nil {
+		logger.Error("application stopped with error", "error", err)
+		os.Exit(1)
 	}
 }
 
-func run() error {
+func run(logger *slog.Logger) error {
+	logger.Info("application starting")
+
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
@@ -45,17 +56,19 @@ func run() error {
 		// Ctrl-c, interactive interruption by a user
 		os.Interrupt,
 		// kill <pid>, tells the process to shut down gracefully, commonly send by OS, service manager, or kill <pid>
-		syscall.SIGTERM, 
+		syscall.SIGTERM,
 	)
 	defer stop()
 
 	serverErrors := make(chan error, 1)
 
 	go func() {
-		log.Printf("HTTP server listening on %s", server.Addr)
+		logger.Info("HTTP server starting", "addr", server.Addr)
+		// ListenAndServe Always return an error.
 		serverErrors <- server.ListenAndServe()
 	}()
 
+	// select on stop signal in [ctx] or serverErrors (which inlcude both normal shutdown and server errors).
 	select {
 	case err := <-serverErrors:
 		if !errors.Is(err, http.ErrServerClosed) {
@@ -64,9 +77,10 @@ func run() error {
 		return nil
 
 	case <-ctx.Done():
-		log.Println("Shutdown signal received")
+		logger.Info("shutdown signal received")
 	}
 
+	// Shutdown phase: the begginning of the end.
 	shutdownCtx, cancel := context.WithTimeout(
 		context.Background(),
 		10*time.Second,
@@ -74,10 +88,10 @@ func run() error {
 	defer cancel()
 
 	if err := server.Shutdown(shutdownCtx); err != nil {
-		_ = server.Close()
+		_ = server.Close() // forcefully close all remaining connections.
 		return fmt.Errorf("graceful shutdown: %w", err)
 	}
 
-	log.Println("HTTP server stopped gracefully")
+	logger.Info("HTTP server stopped gracefully")
 	return nil
 }
