@@ -7,7 +7,7 @@ import (
 
 func NewRouter() *http.ServeMux {
 	mux := http.NewServeMux()
-	
+
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

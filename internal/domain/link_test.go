@@ -12,7 +12,7 @@ import (
 // testNow is a fixed reference time so every assertion is deterministic.
 var testNow = time.Date(2026, time.December, 2, 12, 0, 0, 0, time.UTC)
 
-func timePtr(t time.Time) *time.Time { return &t }
+// func timePtr(t time.Time) *time.Time { return &t }
 
 // urlOfLength returns a valid URL of exactly n bytes.
 func urlOfLength(n int) string {
@@ -56,13 +56,13 @@ func TestNewLink_Valid(t *testing.T) {
 			name:        "expiration one nanosecond after now",
 			shortCode:   "abc",
 			originalURL: "https://example.com",
-			expiresAt:   timePtr(testNow.Add(time.Nanosecond)),
+			expiresAt:   new(testNow.Add(time.Nanosecond)), // new() returns a pointer
 		},
 		{
 			name:        "expiration in future",
 			shortCode:   "abc",
 			originalURL: "https://example.com",
-			expiresAt:   timePtr(testNow.Add(24 * time.Hour)),
+			expiresAt:   new(testNow.Add(24 * time.Hour)),
 		},
 	}
 
@@ -225,14 +225,14 @@ func TestNewLink_Invalid(t *testing.T) {
 			name:        "expiration in the past",
 			shortCode:   "abc",
 			originalURL: "https://example.com",
-			expiresAt:   timePtr(testNow.Add(-time.Nanosecond)),
+			expiresAt:   new(testNow.Add(-time.Nanosecond)),
 			wantErr:     domain.ErrExpirationNotInFuture,
 		},
 		{
 			name:        "expiration exactly now",
 			shortCode:   "abc",
 			originalURL: "https://example.com",
-			expiresAt:   timePtr(testNow),
+			expiresAt:   new(testNow),
 			wantErr:     domain.ErrExpirationNotInFuture,
 		},
 	}
@@ -321,19 +321,19 @@ func TestLink_IsExpired(t *testing.T) {
 		},
 		{
 			name:      "before expiration",
-			expiresAt: timePtr(testNow.Add(time.Nanosecond)),
+			expiresAt: new(testNow.Add(time.Nanosecond)),
 			now:       testNow,
 			want:      false,
 		},
 		{
 			name:      "exactly at expiration",
-			expiresAt: timePtr(testNow),
+			expiresAt: new(testNow),
 			now:       testNow,
 			want:      true,
 		},
 		{
 			name:      "after expiration",
-			expiresAt: timePtr(testNow.Add(-time.Nanosecond)),
+			expiresAt: new(testNow.Add(-time.Nanosecond)),
 			now:       testNow,
 			want:      true,
 		},
@@ -360,7 +360,7 @@ func TestLink_CanRedirect(t *testing.T) {
 		{
 			name:      "active and unexpired",
 			active:    true,
-			expiresAt: timePtr(testNow.Add(time.Hour)),
+			expiresAt: new(testNow.Add(time.Hour)),
 			now:       testNow,
 			want:      true,
 		},
@@ -374,14 +374,14 @@ func TestLink_CanRedirect(t *testing.T) {
 		{
 			name:      "active and expired",
 			active:    true,
-			expiresAt: timePtr(testNow),
+			expiresAt: new(testNow),
 			now:       testNow,
 			want:      false,
 		},
 		{
 			name:      "inactive and unexpired",
 			active:    false,
-			expiresAt: timePtr(testNow.Add(time.Hour)),
+			expiresAt: new(testNow.Add(time.Hour)),
 			now:       testNow,
 			want:      false,
 		},
