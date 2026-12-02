@@ -11,7 +11,7 @@ It is written as a handoff document for another AI coding agent. The goal is to 
 - **Architecture:** Production-oriented modular monolith
 - **Database:** PostgreSQL
 - **Cache:** Redis
-- **Deployment:** Docker Compose + Caddy
+- **Deployment:** Docker Compose + Caddy initially; target of horizontally scalable stateless replicas with shared PostgreSQL and Redis
 - **Observability:** Prometheus + Grafana
 - **Development approach:** Incremental, issue-driven, production-minded engineering
 - **Primary objective:** Build a resume-worthy backend project demonstrating practical Go backend engineering skills.
@@ -34,8 +34,11 @@ The main learning objectives are:
 8. Logging, metrics, monitoring, and operational visibility.
 9. Concurrency and background processing.
 10. Testing, CI/CD, security, and reliability.
+11. Horizontal scalability and distributed deployment readiness: stateless application nodes, shared PostgreSQL and Redis, and selective service extraction only when a measured need justifies it.
 
-**Important architectural decision:** We chose a modular monolith, not microservices. The project should demonstrate good boundaries and maintainability without introducing unnecessary distributed-system complexity.
+**Important architectural decision:** We chose a modular monolith, not microservices. The project should demonstrate good boundaries and maintainability without introducing unnecessary distributed-system complexity. Microservices are not a milestone or a resume checkbox; they are an option exercised incrementally with the strangler fig pattern if a concrete trigger appears — divergent scaling profile, availability requirement, team ownership, or release cadence. A single database-backed API deployed as multiple stateless replicas behind a load balancer already provides a legitimate distributed deployment.
+
+**Career signal:** The primary objective is a resume-worthy backend project, and interviewers reward depth over breadth. The strongest signal comes from data integrity, concurrency handling, observability, deployment discipline, load-test evidence, and clearly reasoned trade-offs — not from the number of deployable services.
 
 ## 2. Current repository state and progress
 
@@ -52,8 +55,10 @@ go-shorter/
 │       └── main.go
 ├── internal/
 │   ├── config/
+│   ├── domain/
 │   └── http/
 ├── migrations/
+├── docs/
 ├── deployments/
 ├── .env.example
 ├── .gitignore
@@ -64,9 +69,9 @@ go-shorter/
 
 The repository describes the intended product as a scalable URL shortener with short-link generation, redirects, analytics, caching, rate limiting, background processing, and observability.
 
-### 2.1 Completed foundation work
+### 2.1 Completed work
 
-The foundation phase is substantially complete. The following capabilities have been implemented or established across the foundation issues:
+The foundation phase is complete. The following capabilities have been implemented or established across the foundation and core issues:
 
 | Area                               | Progress                                                                  |
 | ---------------------------------- | ------------------------------------------------------------------------- |
@@ -84,12 +89,12 @@ The foundation phase is substantially complete. The following capabilities have 
 | Persistent database volume         | Configured                                                                |
 | Goose migrations                   | Established                                                               |
 | Environment example and Git ignore | Established                                                               |
+| Link domain model                  | Implemented (CORE-01)                                                     |
+| Links schema and migrations        | Implemented and verified (CORE-02)                                        |
 
-**Most recent foundation checkpoint:** `FOUNDATION-06`.
+**Most recent checkpoint:** `CORE-02` (December 2, 2026). `CORE-03` — short-code generation — is the next planned task.
 
-On December 1, you confirmed that FOUNDATION-06 had been committed and wanted to proceed to the next issue.
-
-The work included:
+`FOUNDATION-06` (December 1, 2026) included:
 
 - Standard-library structured logging.
 - Signal-based graceful shutdown.
@@ -98,25 +103,30 @@ The work included:
 - HTTP server timeouts.
 - Startup and shutdown lifecycle management.
 
-There were also review points around startup log wording, shutdown close-error handling, and a typo. The next agent should inspect the current implementation before deciding whether any remain unresolved.
+Since the foundation checkpoint:
+
+- **CORE-01 — link domain model** (`internal/domain/link.go`): `Link` entity with internal ID, short code, original URL, timestamps, expiration, and active state. `NewLink` validates inputs and returns sentinel errors (`ErrInvalidShortCode`, `ErrInvalidURL`, `ErrExpirationNotInFuture`); `IsExpired` and `CanRedirect` express lifecycle rules. Unit tests are deterministic and the domain depends only on the standard library.
+- **CORE-02 — database schema and migrations** (`migrations/20261127062413_create_links.sql`): `links` table with a `BIGINT` identity primary key, unique `short_code VARCHAR(16)`, `original_url TEXT`, application-owned `created_at`/`updated_at` (no database defaults), nullable `expires_at`, and `active BOOLEAN`. Named constraints `links_short_code_not_blank` and `links_expires_after_created` enforce the domain invariants at the database level. Migration up/down and re-application were verified against local PostgreSQL with Goose.
+
+The initial migration was consolidated in place during local development (constraints and timestamp ownership folded into the original file). This is acceptable only while no shared or deployed database has applied it. Once any environment beyond local development exists, migrations become strictly append-only.
 
 ### 2.2 Current GitHub issue status
 
-The public repository currently exposes seven open issues:
+The repository's Core URL Shortening backlog contains seven issues. Implementation and tracker status should be reconciled independently:
 
-| Issue | Title                                    | Status |
-| ----- | ---------------------------------------- | ------ |
-| #1    | 01 - Define link domain model            | Open   |
-| #2    | Implement database schema and migrations | Open   |
-| #3    | Implement short-code generation          | Open   |
-| #4    | Create short-link API                    | Open   |
-| #5    | Implement redirect endpoint              | Open   |
-| #6    | CRUD and link lifecycle                  | Open   |
-| #7    | Error handling and middleware            | Open   |
+| Issue | Title                                    | Implementation status | Tracker status |
+| ----- | ---------------------------------------- | --------------------- | -------------- |
+| #1    | 01 - Define link domain model            | Implemented           | May still show open; close manually |
+| #2    | Implement database schema and migrations | Implemented           | May still show open; close manually |
+| #3    | Implement short-code generation          | Next                  | Open           |
+| #4    | Create short-link API                    | Planned after CORE-03 | Open           |
+| #5    | Implement redirect endpoint              | Planned               | Open           |
+| #6    | CRUD and link lifecycle                  | Planned (P1)          | Open           |
+| #7    | Error handling and middleware            | Planned (P1)          | Open           |
 
 These are the current Core URL Shortening issues, not a reason to redo the completed foundation work.
 
-**Important distinction:** FOUNDATION-06 is the last confirmed completed development checkpoint, while CORE-01 / GitHub issue #1 is the next planned implementation task. The GitHub issue list and implementation status should be checked independently; an issue being open does not necessarily mean no related code exists.
+**Important distinction:** CORE-02 is the last confirmed completed development checkpoint, while CORE-03 / GitHub issue #3 is the next planned implementation task. The GitHub issue tracker is not updated automatically when code lands, and an issue being open does not necessarily mean no related code exists.
 
 ## 3. Architecture design
 
@@ -208,6 +218,12 @@ Rules:
 - Infrastructure implements interfaces required by the application.
 - Database-specific code stays outside the domain.
 - Avoid unnecessary interfaces that have only one consumer and no meaningful boundary.
+- Keep application nodes stateless. State that must be consistent across nodes — sessions, rate-limit counters, caches, sequences — lives in PostgreSQL or Redis, never in process memory.
+- Enforce cluster-wide invariants with database constraints, not in-process checks. The unique short-code index is the authority under concurrency; no distributed lock is required for uniqueness.
+- Run database migrations as a deployment step, never at application startup. Multiple nodes must not race to migrate.
+- Design background work with atomic claiming (`SELECT ... FOR UPDATE SKIP LOCKED`) or leader election; never assume a single worker process.
+- Treat clock skew as expected across nodes. Application-generated timestamps are acceptable with NTP-synchronized hosts, but cross-node ordering is only approximate. One authoritative clock (PostgreSQL time returned via `RETURNING`) is the alternative if strict ordering becomes necessary.
+- Expose readiness separately from liveness before multi-node rollout, and use request IDs for cross-node log correlation.
 
 ### 3.3 Proposed package organization
 
@@ -279,13 +295,39 @@ We have not committed to a specific ORM or database query-generation tool. Avoid
 
 We also explicitly decided not to make AWS a requirement. You do not have AWS infrastructure, and the project should remain deployable on an ordinary VPS.
 
+### 3.5 Deployment and scaling posture
+
+The intended deployment is horizontal scaling of the modular monolith, not decomposition into microservices:
+
+```
+Load balancer / reverse proxy
+        |
+   N stateless API replicas
+        |
+   PostgreSQL primary (single writer) + shared Redis
+        |
+   Worker pool (when analytics and background work exist)
+```
+
+Rules:
+
+- Multiple API replicas share one PostgreSQL primary and one Redis. All application nodes are stateless; no local disk or process memory is required for correctness.
+- Short-code uniqueness, duplicate aliases, and other cluster-wide invariants are enforced by database constraints. Application-level existence checks are optimizations, not guarantees.
+- Migrations run once as part of deployment, before new application replicas start. Applied migrations are append-only in shared environments.
+- A worker pool claims jobs atomically. Duplicate processing must be safe (idempotent consumers) because at-least-once delivery is the default assumption.
+- Readiness checks (`/readyz`) verify database and Redis connectivity so the load balancer only routes traffic to nodes that can serve it.
+- Request IDs and structured logs make requests traceable across replicas.
+- Distributed rate limiting uses shared state in Redis, not per-node counters.
+
+**Microservices stance.** The project does not adopt microservices wholesale. When a component genuinely diverges — for example, analytics ingestion has a different scaling profile from redirects — it can be extracted incrementally with the strangler fig pattern: preserve the public HTTP contract, move one responsibility out, give it its own data ownership, communicate through an event stream, and document the migration. The first natural extraction candidate is the analytics pipeline. A distributed monolith (services sharing a database or communicating through synchronous call chains) is explicitly avoided.
+
 ## 4. Product functionality and implementation roadmap
 
 The project should be developed in working vertical slices: implement a capability end to end, verify it, then proceed.
 
 ### Phase 0 — Foundation
 
-Substantially completed
+Completed
 
 Purpose: establish a reliable Go application that can start, configure itself, connect to infrastructure, serve HTTP, and shut down safely.
 
@@ -305,9 +347,7 @@ Scope:
 - Docker Compose PostgreSQL environment.
 - Goose migration infrastructure.
 
-Checkpoint: `FOUNDATION-06`.
-
-The exact status of each numbered FOUNDATION issue should be reconciled with the GitHub issue history because the current public issue list only shows the seven open Core issues.
+Checkpoint: foundation complete; `FOUNDATION-06` was the last foundation checkpoint. Core work continues under Phase 1.
 
 ### Phase 1 — Core URL shortening
 
@@ -319,9 +359,7 @@ The seven current GitHub issues are organized as follows:
 
 **P0 — Required for core functionality**
 
-**CORE-01 / GitHub #1 — Define link domain model**
-
-Next planned issue
+**CORE-01 / GitHub #1 — Define link domain model (implemented)**
 
 - Define the Link entity.
 - ID, short code, original URL, timestamps, expiration.
@@ -331,7 +369,7 @@ Next planned issue
 - Unit tests.
 - No HTTP or database dependencies in the domain.
 
-**CORE-02 / GitHub #2 — Database schema and migrations**
+**CORE-02 / GitHub #2 — Database schema and migrations (implemented)**
 
 - Create the links table.
 - Add constraints and indexes.
@@ -339,7 +377,7 @@ Next planned issue
 - Represent expiration and active state.
 - Test migration up and rollback.
 
-**CORE-03 / GitHub #3 — Short-code generation**
+**CORE-03 / GitHub #3 — Short-code generation (next)**
 
 - Generate URL-safe codes.
 - Use cryptographically secure randomness.
@@ -450,6 +488,24 @@ Planned capabilities:
 - Deployment automation.
 - CI/CD.
 - Security hardening.
+
+### Phase 6 — Distributed deployment and selective extraction
+
+Planned after the core product, Redis, and analytics phases are working. Purpose: demonstrate credible distributed-systems engineering without adopting microservices wholesale.
+
+Planned capabilities:
+
+- Deploy two or more stateless API replicas behind a load balancer or reverse proxy, sharing one PostgreSQL primary and one Redis.
+- Readiness checks and rolling deployments; migrations applied as a deploy step before new replicas start.
+- Distributed rate limiting backed by Redis with atomic operations.
+- Analytics ingestion through an outbox and event stream (Redis Streams or an equivalent broker, to be selected), with idempotent consumers and consumer groups.
+- Extract the analytics pipeline into a separate service or process with its own data ownership; document the strangler migration and its trade-offs.
+- OpenTelemetry tracing from the HTTP request through database and Redis access to stream consumption.
+- Failure testing: kill a replica, simulate a Redis outage, force duplicate delivery, and verify the system degrades predictably.
+- Load testing with published p95/p99 latency, throughput, and cache-hit-ratio evidence.
+- Architecture decision records and an updated architecture diagram in the repository.
+
+Exit criteria: multiple replicas serve traffic; analytics are processed asynchronously by an independently deployable component; traces span the whole path; extraction rationale and failure behavior are documented.
 
 **Roadmap note:** These later phases are the agreed product direction. They are not all represented by currently opened GitHub issues. The actual GitHub backlog should be expanded incrementally as each phase approaches.
 
@@ -586,6 +642,8 @@ The agent continuing the project should follow these principles:
 - Add indexes based on query patterns.
 - Enforce critical invariants at the database level as well as in application logic.
 - Test both migration and rollback behavior.
+- Run migrations as a deployment step, never automatically at application startup.
+- Once a migration has been applied in any shared or deployed environment, never edit it; add a new migration instead. Editing an unapplied migration is acceptable only for local development.
 
 **Security**
 
@@ -798,6 +856,15 @@ Add:
 - Operational dashboards.
 - Backup automation.
 
+**Stage D — Horizontal scale and selective extraction**
+
+- Two or more stateless API replicas behind a load balancer.
+- Shared PostgreSQL primary and shared Redis.
+- Worker pool with atomic job claiming and idempotent consumers.
+- Analytics extracted into its own deployable component with its own data ownership.
+- Distributed tracing and load-test evidence.
+- Migrations applied once per deployment, before new replicas start; no application-startup migrations.
+
 ### 7.4 Production deployment workflow
 
 The intended release process is:
@@ -820,8 +887,11 @@ Production requirements:
 - PostgreSQL data stored in persistent volumes.
 - Backups stored separately from the VPS.
 - HTTPS enforced by Caddy.
-- Health checks used to detect failed deployments.
+- Health checks used to detect failed deployments; readiness checks gate traffic to each replica.
 - Graceful shutdown to avoid abruptly terminating requests.
+- Migrations applied as a deploy step before new replicas start, never on application startup.
+- Rollouts replace replicas gradually and retain a rollback path.
+- No shared state in application process memory; sessions, caches, and rate limits live in PostgreSQL or Redis.
 - Database backup restoration tested periodically.
 
 ### 7.5 Backup strategy
@@ -894,6 +964,11 @@ We should introduce automation progressively rather than spending too much time 
 | No AWS requirement                | Keep infrastructure accessible                             |
 | No premature Kubernetes           | Learn containerization and operations before orchestration |
 | Incremental issues                | Avoid oversized implementations and difficult reviews      |
+| Horizontal scaling over microservices | Deploy stateless replicas; avoid the microservice operational tax |
+| Selective extraction via strangler fig | Add distributed capability only when a measured need appears |
+| Database constraints for cluster-wide invariants | Correctness under concurrency across nodes |
+| Stateless nodes, shared state in PostgreSQL and Redis | Safe multi-node deployment and restarts |
+| Migrations as a deploy step, append-only once shared | Prevent multi-node migration races |
 
 **Avoid these architectural mistakes:**
 
@@ -906,56 +981,56 @@ We should introduce automation progressively rather than spending too much time 
 7. Adding complicated distributed locking where a database constraint is sufficient.
 8. Creating interfaces for every struct just for the sake of abstraction.
 9. Deploying a large infrastructure stack before the core feature works.
+10. Rewriting as microservices to satisfy resume keywords; depth is a stronger hiring signal than service count.
+11. Building a distributed monolith: services that share a database or make synchronous call chains.
+12. Keeping correctness-critical state in process memory when the application runs on multiple nodes.
+13. Running schema migrations automatically at application startup on a multi-node deployment.
 
-## 9. Current next task: CORE-01
+## 9. Current next task: CORE-03
 
-The next task is **CORE-01 — Define the Link Domain Model**, corresponding to GitHub issue #1.
+The next task is **CORE-03 — Short-code generation**, corresponding to GitHub issue #3.
 
-[Open CORE-01 on GitHub](https://github.com/gitgotgon/go-shorter/issues/1)
+[Open CORE-03 on GitHub](https://github.com/gitgotgon/go-shorter/issues/3)
 
-This is the first task in the core URL shortening milestone.
+CORE-01 (domain model) and CORE-02 (database schema and migrations) are complete and committed.
 
 ### Expected implementation
 
-The agent should start by examining the existing code and then define the domain model.
+The generator produces the public identifier used for redirects. Existing constraints:
 
-The conceptual entity:
+- `short_code` is unique and capped at 16 characters (`VARCHAR(16)`).
+- The domain accepts 1–16 characters from `[A-Za-z0-9_-]`.
+- No repository or service package exists yet, so the insert path for collision retries does not exist.
 
-```
-type Link struct {
-    ID          ...
-    ShortCode   ...
-    OriginalURL ...
-    CreatedAt   ...
-    UpdatedAt   ...
-    ExpiresAt   ...
-    // Active state, if required by the domain design
-}
-```
+The agent should discuss and explain:
 
-This is illustrative, not a finalized implementation.
+1. Why the alphabet is URL-safe and how many bits of entropy each character provides.
+2. Why Base64URL (`A-Za-z0-9-_`, 64 symbols) avoids modulo bias while Base62 requires rejection sampling.
+3. Why 7 characters is the recommended default and how collision probability scales with existing links.
+4. Why `crypto/rand` is required and why `math/rand` is unacceptable even when seeded from crypto.
+5. Where generation lives (domain versus a separate package) and why.
+6. How collisions are handled: generate, insert, retry on unique violation; the database constraint is the concurrency guarantee, the retry is recovery.
+7. Why deterministic ID encoding and in-memory counters are rejected for a public shortener.
 
-The agent needs to decide and explain:
+Recommended design:
 
-1. What is the difference between a database ID and a short code?
-2. What URL formats are accepted?
-3. How should expiration be represented?
-4. What happens when a link is expired?
-5. What constitutes an invalid link?
-6. Which errors belong to the domain?
-7. Which invariants should be enforced by constructors or domain methods?
+- Alphabet: RFC 4648 §5 URL-safe Base64 (`ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_`).
+- Default length: 7 (`DefaultShortCodeLength`); entropy ≈ 42 bits.
+- Randomness: `crypto/rand` injected as an `io.Reader`; production passes `crypto/rand.Reader`, tests pass deterministic and failing readers.
+- Mapping: `b & 63` (uniform because 64 divides 256), guarded by a test asserting the alphabet length is 64.
+- Location: `internal/domain/shortcode.go`, preserving the standard-library-only domain.
+- Collision retry loop: implemented in CORE-04 with the repository and service, using SQLSTATE `23505` and `errors.Is`; not implemented in CORE-03.
 
 ### Acceptance criteria
 
-- Link entity has ID, short code, original URL, timestamps, and expiration.
-- Invalid URLs are rejected.
-- Expired links cannot redirect.
-- Domain logic does not depend on HTTP or database libraries.
-- Appropriate unit tests cover the domain rules.
+- Codes are URL-safe and match the domain allowlist.
+- Randomness comes from `crypto/rand`.
+- Length is documented or configurable; the default is justified.
+- Collision handling is designed and documented such that concurrent inserts cannot create duplicate codes.
+- Unit tests cover deterministic mapping, length and alphabet properties, invalid lengths, reader failure, and concurrent generation under `-race`.
+- No duplicate-code assertion based on random samples; it is probabilistic and flaky.
 
-Do not implement PostgreSQL repositories, HTTP handlers, or Redis as part of this issue unless the existing code requires a minimal supporting change.
-
-The goal is to establish a clean domain foundation for subsequent issues.
+Do not implement the PostgreSQL repository, HTTP handlers, or the retry loop as part of this issue.
 
 ## 10. What is deliberately not finalized yet?
 
@@ -974,6 +1049,11 @@ The following decisions should be made when their relevant implementation phases
 | CI/CD deployment mechanism              | Planned          |
 | Backup storage provider                 | Not selected     |
 | Production domain and TLS configuration | To be configured |
+| Microservice extraction triggers | To be defined with evidence (scaling profile, availability, team ownership) |
+| Event broker for analytics extraction | Not selected (Redis Streams versus NATS/SQS) |
+| Multi-region or multi-primary database strategy | Out of scope until a concrete need exists |
+| Idempotency key design for create-link requests | To be designed when the API is implemented |
+| Readiness check contents | To be designed with database and Redis integration |
 
 The next agent should not interpret these as permission to introduce arbitrary dependencies immediately.
 
@@ -1010,6 +1090,8 @@ The project should eventually support:
 - Background processing
 - Monitoring and observability
 - Production deployment
+- Horizontal scaling across multiple stateless nodes
+- Selective service extraction with independently deployable components
 
 #### Non-negotiable architecture decisions
 
@@ -1025,14 +1107,14 @@ The project should eventually support:
 10. Plan for Prometheus and Grafana observability.
 11. Do not require AWS or Kubernetes.
 12. Keep domain logic independent of HTTP and database libraries.
+13. Keep the application horizontally scalable: stateless nodes, shared PostgreSQL and Redis, database constraints for cluster-wide invariants, and migrations as a deploy step.
+14. Do not rewrite as microservices wholesale. Extract selectively with the strangler fig pattern only when a measured trigger appears.
 
 #### Current implementation checkpoint
 
-Foundation work has reached `FOUNDATION-06`.
+`CORE-02` is complete (December 2, 2026). The next planned task is `CORE-03` — short-code generation.
 
-The existing application has configuration management, HTTP server setup, routing, health checks, structured logging, graceful shutdown, signal handling, HTTP timeouts, and Docker Compose PostgreSQL infrastructure.
-
-The user confirmed that FOUNDATION-06 was committed on December 1, 2026.
+The existing application has configuration management, HTTP server setup, routing, health checks, structured logging, graceful shutdown, signal handling, HTTP timeouts, and Docker Compose PostgreSQL infrastructure. The link domain model (`internal/domain/link.go`) and the `links` schema with named integrity constraints are committed. Migration up/down was verified locally with Goose.
 
 Inspect the actual repository before assuming every detail is complete.
 
@@ -1040,9 +1122,9 @@ Inspect the actual repository before assuming every detail is complete.
 
 The current Core URL Shortening milestone contains:
 
-- #1 — 01 - Define link domain model (P0)
-- #2 — Implement database schema and migrations (P0)
-- #3 — Implement short-code generation (P0)
+- #1 — 01 - Define link domain model (P0) — implemented
+- #2 — Implement database schema and migrations (P0) — implemented
+- #3 — Implement short-code generation (P0) — next
 - #4 — Create short-link API (P0)
 - #5 — Implement redirect endpoint (P0)
 - #6 — CRUD and link lifecycle (P1)
@@ -1050,13 +1132,13 @@ The current Core URL Shortening milestone contains:
 
 #### Immediate next task
 
-Start with GitHub issue #1:
+Start with GitHub issue #3:
 
-[https://github.com/gitgotgon/go-shorter/issues/1](https://github.com/gitgotgon/go-shorter/issues/1)
+[https://github.com/gitgotgon/go-shorter/issues/3](https://github.com/gitgotgon/go-shorter/issues/3)
 
-Define the Link domain entity, validation rules, expiration semantics, domain errors, and unit tests.
+Implement cryptographically secure short-code generation with a URL-safe alphabet, a documented default length, unit tests, and a documented collision policy. The insert-and-retry collision loop belongs to CORE-04, where the repository and service exist.
 
-Do not skip ahead to database implementation, Redis, or API handlers.
+Do not skip ahead to the PostgreSQL repository, HTTP handlers, Redis, or API endpoints.
 
 #### Future roadmap
 
@@ -1069,6 +1151,8 @@ Phase 3: Redis caching and performance.
 Phase 4: Analytics and background processing.
 
 Phase 5: Production readiness, observability, load testing, CI/CD, backups, and optimization.
+
+Phase 6: Distributed deployment, multi-node hardening, and selective analytics extraction.
 
 Expand the GitHub backlog incrementally as phases approach.
 
@@ -1097,6 +1181,8 @@ The user is learning Go backend engineering and wants to understand real product
 
 Do not merely generate code.
 
+When explaining a design choice, present the background and the available options first, then the trade-offs and the recommendation. Do not lead with the recommendation and justify it afterward.
+
 Explain:
 
 - Why a particular design is appropriate.
@@ -1118,13 +1204,15 @@ Avoid:
 
 #### Production direction
 
-The target deployment is a Linux VPS using Docker Compose:
+The initial deployment target is a Linux VPS using Docker Compose:
 
 Internet → Caddy → Go API → PostgreSQL.
 
-Redis, background workers, Prometheus, and Grafana will be added incrementally.
+It must remain compatible with horizontal scaling: multiple stateless API replicas behind a load balancer, one PostgreSQL primary, shared Redis, and a worker pool. Redis, background workers, Prometheus, Grafana, and selective service extraction will be added incrementally.
 
-Use persistent database storage, private networking, environment-based secrets, automated backups, HTTPS, health checks, and graceful shutdown.
+Use persistent database storage, private networking, environment-based secrets, automated backups, HTTPS, health checks, readiness checks, and graceful shutdown. Run migrations as a deploy step before new replicas start; never migrate automatically at application startup. Do not keep correctness-critical state in process memory.
+
+Microservices are not a goal. When a component has a genuinely different scaling profile or availability requirement, extract it incrementally with the strangler fig pattern and give it its own data ownership. Avoid a distributed monolith.
 
 AWS is not a requirement.
 
@@ -1135,13 +1223,15 @@ Inspect the latest state of the GitHub repository, including:
 - `go.mod`
 - `cmd/api/main.go`
 - `internal/config`
+- `internal/domain`
 - `internal/http`
 - `migrations`
 - `compose.yaml`
 - `.env.example`
 - README
+- `docs/PROJECT_PLAN.md`
 
-Then assess readiness for CORE-01.
+Then assess readiness for CORE-03.
 
 Continue from the existing implementation. Do not recreate the foundation or redesign the architecture without a concrete reason.
 
@@ -1151,12 +1241,13 @@ Continue from the existing implementation. Do not recreate the foundation or red
 
 | Phase                                | Status               |
 | ------------------------------------ | -------------------- |
-| Foundation                           | Substantially complete |
-| Core URL shortening                  | Current phase        |
+| Foundation                           | Complete             |
+| Core URL shortening                  | Current phase — CORE-01 and CORE-02 complete; CORE-03 next |
 | Authentication and security          | Planned              |
 | Redis and performance                | Planned              |
 | Analytics and background processing  | Planned              |
 | Operations and production readiness  | Planned              |
+| Distributed deployment and selective extraction | Planned after the core phases |
 
 Qualitative roadmap status, not measured implementation percentages.
 
