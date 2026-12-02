@@ -4,7 +4,7 @@ Guidance for Claude Code when working in this repository.
 
 ## Project
 
-Go module `github.com/gitgotgon/go-shorter`: a URL shortener API. It is early-stage — configuration loading, HTTP server lifecycle, a `/healthz` endpoint, and the initial `links` migration exist. The README describes the intended scope: short-link generation, redirection, analytics, caching, rate limiting, background processing, and observability.
+Go module `github.com/gitgotgon/go-shorter`: a URL shortener API. It is early-stage — configuration loading, HTTP server lifecycle, a `/healthz` endpoint, the `links` migration, the link domain model, and Base58 short-code generation exist. The README describes the intended scope: short-link generation, redirection, analytics, caching, rate limiting, background processing, and observability.
 
 ## Working agreement — teaching mode
 
@@ -17,6 +17,7 @@ This project is interview preparation: the user is learning Go backend engineeri
 - **Review the user's code in priority order:** correctness, idiomatic Go, then design. Explain the reasoning and its interview relevance, and prefer a guiding question over the answer when it teaches more.
 - **Never cater.** Challenge mistaken decisions with reasons and the best-practice alternative. Separate matters of taste from correctness, security, and maintainability; do not soften real problems to be agreeable.
 - **Stay scoped and current.** Work one issue-sized step at a time, inspect the repository before advising, and do not redesign existing decisions without a concrete reason.
+- **Keep the docs current.** Whenever implementation, tests, schema, workflow, or status changes, update the affected documentation in the same change: `docs/PROJECT_PLAN.md` for status and design, `CLAUDE.md` for architecture and working rules, and `README.md` for project structure. Never leave docs describing an older implementation.
 - **The user controls Git.** Never commit or push without explicit approval, and never overwrite uncommitted changes.
 - **Tests belong to the user.** Encourage tests-first; let the user run `go test`, `go test -race`, `go vet`, and `gofmt` and interpret the output. Explain failures instead of silently fixing them.
 
@@ -39,6 +40,7 @@ There is no Makefile, linter config, or CI. The project uses only the standard l
 
 - `cmd/api/main.go` is the only entrypoint. `main` builds a JSON `slog` logger and delegates to `run()`, which loads config, constructs the router, and serves an `http.Server` with explicit timeouts. The server runs in a goroutine; `run()` selects on SIGINT/SIGTERM or a server error, then shuts down gracefully with a 10-second timeout (forcing `Close()` if graceful shutdown fails). Express operations as small functions with explicit dependencies; wrap errors with `%w` as they propagate and log them once at the top boundary rather than logging deep in the call stack.
 - `internal/config` — environment-based configuration. `Load()` reads only `PORT` (default `8080`, validated to 1–65535) and returns a `Config`. The application does not load `.env`; variables come from the shell or process environment. Tests use `t.Setenv`.
+- `internal/domain` — pure domain layer with no HTTP or database dependencies. `link.go` defines the `Link` entity, validation, sentinel errors, and lifecycle rules. `shortcode.go` defines `GenerateShortCodeBase58`, which uses the 58-character Base58 alphabet (excluding `0`, `O`, `I`, and `l`), a default length of 8, `crypto/rand`, and rejection sampling to avoid modulo bias. The generator calls `crypto/rand` directly, so deterministic byte-stream tests require an injectable reader.
 - `internal/http` — HTTP layer. The directory is `http` but the package is `httpapi`; `main` imports it as `apphttp` to avoid colliding with the standard library. Routes use the standard `http.ServeMux` with Go 1.22+ method-and-path patterns (`GET /healthz`) and are registered in `NewRouter()`.
-- `migrations` — Goose SQL migrations named `<timestamp>_<description>.sql`, each with `-- +goose Up` and `-- +goose Down` sections. The `links` table has a `BIGINT` identity `id` (internal, never exposed), `short_code VARCHAR(16) UNIQUE`, `original_url TEXT`, and `created_at TIMESTAMPTZ`.
+- `migrations` — Goose SQL migrations named `<timestamp>_<description>.sql`, each with `-- +goose Up` and `-- +goose Down` sections. The `links` table has a `BIGINT` identity `id` (internal, never exposed), `short_code VARCHAR(16) UNIQUE`, `original_url TEXT`, application-owned `created_at`/`updated_at`, nullable `expires_at`, and `active BOOLEAN`. Named CHECK constraints enforce non-blank short codes and expirations after creation.
 - `compose.yaml` — local PostgreSQL 19 only, bound to `127.0.0.1:5432`, with a named volume and a `pg_isready` healthcheck. `deployments/` is empty.

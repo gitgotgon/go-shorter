@@ -1,6 +1,6 @@
 # go-shorter
 
-A scalable URL shortener featuring short-link generation, redirection, analytics, caching, rate limiting, background processing and observabillity.
+A scalable URL shortener featuring short-link generation, redirection, analytics, caching, rate limiting, background processing and observability.
 
 ## Tech Stack
 
@@ -14,9 +14,14 @@ A scalable URL shortener featuring short-link generation, redirection, analytics
 
 - `cmd/api` - API application entry point
 - `internal/config` - application configuration
+- `internal/domain` - link entity, lifecycle rules, and Base58 short-code generation
 - `internal/http` - HTTP routing and API components
 - `migrations` - database schema migrations
 - `deployments` - deployment and container configuration
+
+## Status
+
+Implemented: configuration, HTTP server lifecycle, health checking, the link domain model, the PostgreSQL `links` schema, and Base58 short-code generation. The link-creation and redirect API endpoints are next.
 
 ## Setup
 

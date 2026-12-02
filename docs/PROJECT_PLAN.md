@@ -91,8 +91,9 @@ The foundation phase is complete. The following capabilities have been implement
 | Environment example and Git ignore | Established                                                               |
 | Link domain model                  | Implemented (CORE-01)                                                     |
 | Links schema and migrations        | Implemented and verified (CORE-02)                                        |
+| Short-code generation              | Implemented in working tree; pending commit (CORE-03)                     |
 
-**Most recent checkpoint:** `CORE-02` (December 2, 2026). `CORE-03` — short-code generation — is the next planned task.
+**Most recent committed checkpoint:** `CORE-02` (December 2, 2026). `CORE-03` — short-code generation — is implemented with passing tests in the working tree; its commit is pending.
 
 `FOUNDATION-06` (December 1, 2026) included:
 
@@ -107,6 +108,7 @@ Since the foundation checkpoint:
 
 - **CORE-01 — link domain model** (`internal/domain/link.go`): `Link` entity with internal ID, short code, original URL, timestamps, expiration, and active state. `NewLink` validates inputs and returns sentinel errors (`ErrInvalidShortCode`, `ErrInvalidURL`, `ErrExpirationNotInFuture`); `IsExpired` and `CanRedirect` express lifecycle rules. Unit tests are deterministic and the domain depends only on the standard library.
 - **CORE-02 — database schema and migrations** (`migrations/20261127062413_create_links.sql`): `links` table with a `BIGINT` identity primary key, unique `short_code VARCHAR(16)`, `original_url TEXT`, application-owned `created_at`/`updated_at` (no database defaults), nullable `expires_at`, and `active BOOLEAN`. Named constraints `links_short_code_not_blank` and `links_expires_after_created` enforce the domain invariants at the database level. Migration up/down and re-application were verified against local PostgreSQL with Goose.
+- **CORE-03 — short-code generation** (`internal/domain/shortcode.go`): `GenerateShortCodeBase58` returns cryptographically random Base58 codes. The alphabet has 58 symbols (`0`, `O`, `I`, and `l` are excluded), the default length is 8 (≈46.9 bits), and rejection sampling (`b & 0x3F`, rejecting 58–63) avoids modulo bias. Tests cover length, alphabet membership, invalid lengths, the default length, and concurrent generation under `-race`. The generator calls `crypto/rand` directly, so deterministic byte-stream and reader-failure tests are not possible without an injectable reader; this is a known testability trade-off. Implementation and tests are in the working tree and are not committed yet.
 
 The initial migration was consolidated in place during local development (constraints and timestamp ownership folded into the original file). This is acceptable only while no shared or deployed database has applied it. Once any environment beyond local development exists, migrations become strictly append-only.
 
@@ -118,15 +120,15 @@ The repository's Core URL Shortening backlog contains seven issues. Implementati
 | ----- | ---------------------------------------- | --------------------- | -------------- |
 | #1    | 01 - Define link domain model            | Implemented           | May still show open; close manually |
 | #2    | Implement database schema and migrations | Implemented           | May still show open; close manually |
-| #3    | Implement short-code generation          | Next                  | Open           |
-| #4    | Create short-link API                    | Planned after CORE-03 | Open           |
+| #3    | Implement short-code generation          | Implemented in working tree; commit pending | Open; close manually after commit |
+| #4    | Create short-link API                    | Next                  | Open           |
 | #5    | Implement redirect endpoint              | Planned               | Open           |
 | #6    | CRUD and link lifecycle                  | Planned (P1)          | Open           |
 | #7    | Error handling and middleware            | Planned (P1)          | Open           |
 
 These are the current Core URL Shortening issues, not a reason to redo the completed foundation work.
 
-**Important distinction:** CORE-02 is the last confirmed completed development checkpoint, while CORE-03 / GitHub issue #3 is the next planned implementation task. The GitHub issue tracker is not updated automatically when code lands, and an issue being open does not necessarily mean no related code exists.
+**Important distinction:** CORE-02 is the last confirmed committed checkpoint. CORE-03 implementation and tests are complete in the working tree but are not committed; GitHub issue #3 remains open until it is closed manually. The GitHub issue tracker is not updated automatically when code lands, and an issue being open does not necessarily mean no related code exists.
 
 ## 3. Architecture design
 
@@ -377,13 +379,13 @@ The seven current GitHub issues are organized as follows:
 - Represent expiration and active state.
 - Test migration up and rollback.
 
-**CORE-03 / GitHub #3 — Short-code generation (next)**
+**CORE-03 / GitHub #3 — Short-code generation (implemented in working tree)**
 
 - Generate URL-safe codes.
 - Use cryptographically secure randomness.
-- Handle collisions.
-- Document or configure code length.
-- Ensure concurrency cannot create duplicate active codes.
+- Handle collisions: database uniqueness is the concurrency guarantee; the insert-and-retry loop belongs to CORE-04.
+- Documented default length: 8 Base58 characters.
+- Ensure concurrency cannot create duplicate active codes; the unique database constraint enforces this, with retry in CORE-04.
 
 **CORE-04 / GitHub #4 — Create short-link API**
 
@@ -986,15 +988,13 @@ We should introduce automation progressively rather than spending too much time 
 12. Keeping correctness-critical state in process memory when the application runs on multiple nodes.
 13. Running schema migrations automatically at application startup on a multi-node deployment.
 
-## 9. Current next task: CORE-03
+## 9. CORE-03: short-code generation (implemented)
 
-The next task is **CORE-03 — Short-code generation**, corresponding to GitHub issue #3.
+CORE-03 is implemented in `internal/domain/shortcode.go`, with external tests in `internal/domain/shortcode_test.go` and white-box alphabet invariants in `internal/domain/shortcode_internal_test.go`. The implementation and tests are in the working tree and are pending commit. GitHub issue #3 remains open in the tracker until it is closed manually.
 
-[Open CORE-03 on GitHub](https://github.com/gitgotgon/go-shorter/issues/3)
+CORE-01 (domain model) and CORE-02 (database schema and migrations) are committed.
 
-CORE-01 (domain model) and CORE-02 (database schema and migrations) are complete and committed.
-
-### Expected implementation
+### Final implementation
 
 The generator produces the public identifier used for redirects. Existing constraints:
 
@@ -1002,35 +1002,40 @@ The generator produces the public identifier used for redirects. Existing constr
 - The domain accepts 1–16 characters from `[A-Za-z0-9_-]`.
 - No repository or service package exists yet, so the insert path for collision retries does not exist.
 
-The agent should discuss and explain:
+The design discussion covers:
 
 1. Why the alphabet is URL-safe and how many bits of entropy each character provides.
-2. Why Base64URL (`A-Za-z0-9-_`, 64 symbols) avoids modulo bias while Base62 requires rejection sampling.
-3. Why 7 characters is the recommended default and how collision probability scales with existing links.
+2. Why Base58 (58 symbols, with `0`, `O`, `I`, and `l` excluded) requires rejection sampling. `b & 0x3F` is uniform over 0–63 because 64 divides 256; rejecting 58–63 removes the remaining bias. Base64URL needs no rejection because its alphabet is exactly 64 symbols.
+3. Why 8 characters is the default and how collision probability scales with existing links. Eight Base58 characters carry about 46.9 bits of entropy; at 1 million links the chance of at least one collision is roughly 0.39%, and at 10 million it is roughly 32%. The insert-retry loop remains mandatory.
 4. Why `crypto/rand` is required and why `math/rand` is unacceptable even when seeded from crypto.
 5. Where generation lives (domain versus a separate package) and why.
 6. How collisions are handled: generate, insert, retry on unique violation; the database constraint is the concurrency guarantee, the retry is recovery.
 7. Why deterministic ID encoding and in-memory counters are rejected for a public shortener.
 
-Recommended design:
+Final decisions:
 
-- Alphabet: RFC 4648 §5 URL-safe Base64 (`ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_`).
-- Default length: 7 (`DefaultShortCodeLength`); entropy ≈ 42 bits.
-- Randomness: `crypto/rand` injected as an `io.Reader`; production passes `crypto/rand.Reader`, tests pass deterministic and failing readers.
-- Mapping: `b & 63` (uniform because 64 divides 256), guarded by a test asserting the alphabet length is 64.
+- Alphabet: Base58 (`123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz`), 58 symbols, excluding the visually ambiguous `0`, `O`, `I`, and `l`. It is alphanumeric and therefore a subset of the domain allowlist.
+- Default length: 8 (`DefaultShortCodeLength`); entropy ≈46.9 bits.
+- Randomness: `crypto/rand` directly. Under Go 1.27, `crypto/rand.Read` never returns an error and crashes the process if the system source fails, so the function does not expose a reader error. This supersedes the original plan of injecting an `io.Reader`.
+- Mapping: `idx := b & 0x3F`; accept `idx < 58`; reject 58–63. The rejection rate is 6/64 = 9.375%.
 - Location: `internal/domain/shortcode.go`, preserving the standard-library-only domain.
 - Collision retry loop: implemented in CORE-04 with the repository and service, using SQLSTATE `23505` and `errors.Is`; not implemented in CORE-03.
 
-### Acceptance criteria
+Testability note: because the generator hardcodes `crypto/rand`, the tests verify the observable contract (length, alphabet membership, invalid lengths, default length, and concurrency) rather than a fixed byte stream. Deterministic mapping and reader-failure tests require an injectable reader or an unexported generation helper.
 
-- Codes are URL-safe and match the domain allowlist.
-- Randomness comes from `crypto/rand`.
-- Length is documented or configurable; the default is justified.
-- Collision handling is designed and documented such that concurrent inserts cannot create duplicate codes.
-- Unit tests cover deterministic mapping, length and alphabet properties, invalid lengths, reader failure, and concurrent generation under `-race`.
-- No duplicate-code assertion based on random samples; it is probabilistic and flaky.
+Follow-up cleanup when the API is next touched:
 
-Do not implement the PostgreSQL repository, HTTP handlers, or the retry loop as part of this issue.
+- Replace the hardcoded `58` in `shortcode.go` with `len(base58Alphabet)` so a future alphabet change cannot cause an out-of-range panic or silently unused symbols.
+- Consider renaming `GenerateShortCodeBase58` to `GenerateShortCode`; the exported name currently leaks the encoding, and an implementation detail should not be part of the public API contract.
+
+### Acceptance status
+
+- Codes are URL-safe and match the domain allowlist: met.
+- Randomness comes from `crypto/rand`: met.
+- Length is documented; the default is justified: met.
+- Collision handling is designed and documented such that concurrent inserts cannot create duplicate codes: met; the database constraint is the guarantee and the retry is deferred to CORE-04.
+- Unit tests cover deterministic mapping, length and alphabet properties, invalid lengths, reader failure, and concurrent generation under `-race`: partially met. Length/alphabet properties, invalid lengths, default length, and concurrency are covered; deterministic mapping and reader failure are not possible without an injectable reader.
+- No duplicate-code assertion based on random samples: met.
 
 ## 10. What is deliberately not finalized yet?
 
@@ -1112,9 +1117,9 @@ The project should eventually support:
 
 #### Current implementation checkpoint
 
-`CORE-02` is complete (December 2, 2026). The next planned task is `CORE-03` — short-code generation.
+`CORE-02` is the last committed checkpoint (December 2, 2026). `CORE-03` — Base58 short-code generation — is implemented with passing tests in the working tree; its commit is pending. The next planned task is `CORE-04` — create the short-link API.
 
-The existing application has configuration management, HTTP server setup, routing, health checks, structured logging, graceful shutdown, signal handling, HTTP timeouts, and Docker Compose PostgreSQL infrastructure. The link domain model (`internal/domain/link.go`) and the `links` schema with named integrity constraints are committed. Migration up/down was verified locally with Goose.
+The existing application has configuration management, HTTP server setup, routing, health checks, structured logging, graceful shutdown, signal handling, HTTP timeouts, and Docker Compose PostgreSQL infrastructure. The link domain model (`internal/domain/link.go`) and the `links` schema with named integrity constraints are committed. The Base58 generator (`internal/domain/shortcode.go`) and its tests are present in the working tree. `go test -race ./...`, `go vet ./...`, and `gofmt` pass. Migration up/down was verified locally with Goose.
 
 Inspect the actual repository before assuming every detail is complete.
 
@@ -1124,21 +1129,21 @@ The current Core URL Shortening milestone contains:
 
 - #1 — 01 - Define link domain model (P0) — implemented
 - #2 — Implement database schema and migrations (P0) — implemented
-- #3 — Implement short-code generation (P0) — next
-- #4 — Create short-link API (P0)
+- #3 — Implement short-code generation (P0) — implemented in working tree; commit pending
+- #4 — Create short-link API (P0) — next
 - #5 — Implement redirect endpoint (P0)
 - #6 — CRUD and link lifecycle (P1)
 - #7 — Error handling and middleware (P1)
 
 #### Immediate next task
 
-Start with GitHub issue #3:
+Start with GitHub issue #4:
 
-[https://github.com/gitgotgon/go-shorter/issues/3](https://github.com/gitgotgon/go-shorter/issues/3)
+[https://github.com/gitgotgon/go-shorter/issues/4](https://github.com/gitgotgon/go-shorter/issues/4)
 
-Implement cryptographically secure short-code generation with a URL-safe alphabet, a documented default length, unit tests, and a documented collision policy. The insert-and-retry collision loop belongs to CORE-04, where the repository and service exist.
+Implement the short-link creation API: the repository and service for inserts, custom aliases, `409 Conflict` for duplicate aliases, optional expiration, and the insert-retry-on-`23505` collision loop using `errors.Is`.
 
-Do not skip ahead to the PostgreSQL repository, HTTP handlers, Redis, or API endpoints.
+Do not skip ahead to redirect endpoints, Redis, or analytics before the creation path works end to end.
 
 #### Future roadmap
 
@@ -1168,8 +1173,9 @@ For every issue:
 6. Write appropriate tests.
 7. Run formatting, tests, and relevant static checks.
 8. Review the changes for correctness and maintainability.
-9. Summarize files changed, implementation decisions, and verification results.
-10. Provide a suggested commit message.
+9. Update every document affected by the change: `docs/PROJECT_PLAN.md` for status and design, `CLAUDE.md` for architecture guidance, and `README.md` for project structure.
+10. Summarize files changed, implementation decisions, and verification results.
+11. Provide a suggested commit message.
 
 Do not commit or push without the user's approval.
 
@@ -1231,7 +1237,7 @@ Inspect the latest state of the GitHub repository, including:
 - README
 - `docs/PROJECT_PLAN.md`
 
-Then assess readiness for CORE-03.
+Then assess readiness for CORE-04.
 
 Continue from the existing implementation. Do not recreate the foundation or redesign the architecture without a concrete reason.
 
@@ -1242,7 +1248,7 @@ Continue from the existing implementation. Do not recreate the foundation or red
 | Phase                                | Status               |
 | ------------------------------------ | -------------------- |
 | Foundation                           | Complete             |
-| Core URL shortening                  | Current phase — CORE-01 and CORE-02 complete; CORE-03 next |
+| Core URL shortening                  | Current phase — CORE-01 and CORE-02 committed; CORE-03 implemented in working tree; CORE-04 next |
 | Authentication and security          | Planned              |
 | Redis and performance                | Planned              |
 | Analytics and background processing  | Planned              |

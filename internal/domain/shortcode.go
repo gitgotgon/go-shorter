@@ -1,31 +1,42 @@
 package domain
 
 import (
+	"crypto/rand"
 	"fmt"
-	"io"
 )
 
 const (
-	// RFC 4648 §5 URL-safe alphabet, 64 characters
-	shortCodeAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-
+	// 58 characters
+	base58Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 	// number of characters in the generated shortcode
-	DefaultShortCodeLength = 7
+	DefaultShortCodeLength = 8
 )
 
-// GenerateShortCode returns a cryptographically random short code of n characters drawn uniformly from the URL-safe alphabet.
-// r must be a cryptographically secure source in production.
-func GenerateShortCode(r io.Reader, n int) (string, error) {
-	if n < 1 || n > MaxShortCodeLength {
+// GenerateShortCodeBase58() returns a cryptographically secure short code of n characters
+func GenerateShortCodeBase58(n int) (string, error) {
+	if n <= 0 || n > MaxShortCodeLength {
 		return "", fmt.Errorf("short code length %d out of range [1, %d]", n, MaxShortCodeLength)
 	}
 
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return "", fmt.Errorf("read random bytes: %w", err)
+	out := make([]byte, n)
+	// Over-allocate slightly to account for ~9.4% rejection rate (6 / 64)
+	buf := make([]byte, n+(n/4)+4)
+
+	filled := 0
+	for filled < n {
+		rand.Read(buf)
+		for _, b := range buf {
+			idx := b & 0x3F // Mask to 6 bits (0..63)
+			// Reject 58..63 to eliminate modulo bias.
+			if idx < 58 {
+				out[filled] = base58Alphabet[idx]
+				filled++
+				if filled == n {
+					break
+				}
+			}
+		}
 	}
-	for i, b := range buf {
-		buf[i] = shortCodeAlphabet[b%byte(len(shortCodeAlphabet))]
-	}
-	return string(buf), nil
+
+	return string(out), nil
 }
