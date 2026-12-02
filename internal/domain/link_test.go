@@ -12,8 +12,6 @@ import (
 // testNow is a fixed reference time so every assertion is deterministic.
 var testNow = time.Date(2026, time.December, 2, 12, 0, 0, 0, time.UTC)
 
-// func timePtr(t time.Time) *time.Time { return &t }
-
 // urlOfLength returns a valid URL of exactly n bytes.
 func urlOfLength(n int) string {
 	const prefix = "https://example.com/"
