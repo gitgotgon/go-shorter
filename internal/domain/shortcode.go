@@ -13,6 +13,7 @@ const (
 )
 
 // GenerateShortCodeBase58() returns a cryptographically secure short code of n characters
+// TODO change to Counter + Encryption (FPE / Block Cipher) for 0 collision.
 func GenerateShortCodeBase58(n int) (string, error) {
 	if n <= 0 || n > MaxShortCodeLength {
 		return "", fmt.Errorf("short code length %d out of range [1, %d]", n, MaxShortCodeLength)

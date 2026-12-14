@@ -40,6 +40,18 @@ The main learning objectives are:
 
 **Career signal:** The primary objective is a resume-worthy backend project, and interviewers reward depth over breadth. The strongest signal comes from data integrity, concurrency handling, observability, deployment discipline, load-test evidence, and clearly reasoned trade-offs — not from the number of deployable services.
 
+### 1.1 Portfolio strategy
+
+The project is a portfolio, not a specification to execute literally. Three rules shape the plan:
+
+1. **Depth over breadth.** Finish and harden one vertical slice before starting the next phase. A polished create/redirect service with tests, CI, a live deployment, and documented decisions is stronger than several half-finished phases. Breadth only counts when each part is finished enough to discuss in depth.
+2. **Evidence over claims.** Every quality claim should be backed by an artifact in the repository: tests running in CI, an OpenAPI contract, ADRs, benchmark and load-test numbers, deployment instructions, dashboard screenshots or trace examples, and — once deployed — a live URL.
+3. **Issues are guidance, not contracts.** GitHub issues describe intended work. The plan may reorder, split, merge, or amend them when the portfolio goal or a technical constraint justifies it; record significant deviations in this document.
+
+**What a reviewer should see quickly.** The README should make the service intelligible in a few minutes: what it does, how to run it, the API contract, an architecture diagram, the key trade-offs (linked to ADRs), measured performance, and the deployment URL.
+
+**Non-goals.** A web UI, social login, an analytics dashboard product, multi-region replication, Kubernetes, and URL reputation scanning. They add surface without demonstrating backend depth at this stage; revisit only if one becomes a concrete interview story.
+
 ## 2. Current repository state and progress
 
 The GitHub repository is the implementation source of truth:
@@ -91,9 +103,9 @@ The foundation phase is complete. The following capabilities have been implement
 | Environment example and Git ignore | Established                                                               |
 | Link domain model                  | Implemented (CORE-01)                                                     |
 | Links schema and migrations        | Implemented and verified (CORE-02)                                        |
-| Short-code generation              | Implemented in working tree; pending commit (CORE-03)                     |
+| Short-code generation              | Implemented and committed (CORE-03)                                        |
 
-**Most recent committed checkpoint:** `CORE-02` (December 2, 2026). `CORE-03` — short-code generation — is implemented with passing tests in the working tree; its commit is pending.
+**Most recent committed checkpoint:** `CORE-03` (December 2, 2026). Short-code generation is committed; CORE-04 is next.
 
 `FOUNDATION-06` (December 1, 2026) included:
 
@@ -108,7 +120,7 @@ Since the foundation checkpoint:
 
 - **CORE-01 — link domain model** (`internal/domain/link.go`): `Link` entity with internal ID, short code, original URL, timestamps, expiration, and active state. `NewLink` validates inputs and returns sentinel errors (`ErrInvalidShortCode`, `ErrInvalidURL`, `ErrExpirationNotInFuture`); `IsExpired` and `CanRedirect` express lifecycle rules. Unit tests are deterministic and the domain depends only on the standard library.
 - **CORE-02 — database schema and migrations** (`migrations/20261127062413_create_links.sql`): `links` table with a `BIGINT` identity primary key, unique `short_code VARCHAR(16)`, `original_url TEXT`, application-owned `created_at`/`updated_at` (no database defaults), nullable `expires_at`, and `active BOOLEAN`. Named constraints `links_short_code_not_blank` and `links_expires_after_created` enforce the domain invariants at the database level. Migration up/down and re-application were verified against local PostgreSQL with Goose.
-- **CORE-03 — short-code generation** (`internal/domain/shortcode.go`): `GenerateShortCodeBase58` returns cryptographically random Base58 codes. The alphabet has 58 symbols (`0`, `O`, `I`, and `l` are excluded), the default length is 8 (≈46.9 bits), and rejection sampling (`b & 0x3F`, rejecting 58–63) avoids modulo bias. Tests cover length, alphabet membership, invalid lengths, the default length, and concurrent generation under `-race`. The generator calls `crypto/rand` directly, so deterministic byte-stream and reader-failure tests are not possible without an injectable reader; this is a known testability trade-off. Implementation and tests are in the working tree and are not committed yet.
+- **CORE-03 — short-code generation** (`internal/domain/shortcode.go`): `GenerateShortCodeBase58` returns cryptographically random Base58 codes. The alphabet has 58 symbols (`0`, `O`, `I`, and `l` are excluded), the default length is 8 (≈46.9 bits), and rejection sampling (`b & 0x3F`, rejecting 58–63) avoids modulo bias. Tests cover length, alphabet membership, invalid lengths, the default length, and concurrent generation under `-race`. The generator calls `crypto/rand` directly, so deterministic byte-stream and reader-failure tests are not possible without an injectable reader; this is a known testability trade-off. Implementation and tests are committed.
 
 The initial migration was consolidated in place during local development (constraints and timestamp ownership folded into the original file). This is acceptable only while no shared or deployed database has applied it. Once any environment beyond local development exists, migrations become strictly append-only.
 
@@ -120,15 +132,15 @@ The repository's Core URL Shortening backlog contains seven issues. Implementati
 | ----- | ---------------------------------------- | --------------------- | -------------- |
 | #1    | 01 - Define link domain model            | Implemented           | May still show open; close manually |
 | #2    | Implement database schema and migrations | Implemented           | May still show open; close manually |
-| #3    | Implement short-code generation          | Implemented in working tree; commit pending | Open; close manually after commit |
-| #4    | Create short-link API                    | Next                  | Open           |
+| #3    | Implement short-code generation          | Implemented and committed | Open; close manually |
+| #4    | Create short-link API                    | Next: 04a basic create, then 04b idempotency | Open           |
 | #5    | Implement redirect endpoint              | Planned               | Open           |
 | #6    | CRUD and link lifecycle                  | Planned (P1)          | Open           |
 | #7    | Error handling and middleware            | Planned (P1)          | Open           |
 
-These are the current Core URL Shortening issues, not a reason to redo the completed foundation work.
+These are the current Core URL Shortening issues, not a reason to redo the completed foundation work. Idempotency is a plan amendment to CORE-04 (step 04b), not a separate GitHub issue; record the split on the issue when it is worked.
 
-**Important distinction:** CORE-02 is the last confirmed committed checkpoint. CORE-03 implementation and tests are complete in the working tree but are not committed; GitHub issue #3 remains open until it is closed manually. The GitHub issue tracker is not updated automatically when code lands, and an issue being open does not necessarily mean no related code exists.
+**Important distinction:** CORE-03 is the last confirmed committed checkpoint. GitHub issue #3 may still show open until it is closed manually. The GitHub issue tracker is not updated automatically when code lands, and an issue being open does not necessarily mean no related code exists.
 
 ## 3. Architecture design
 
@@ -163,6 +175,10 @@ Source of truth
 **Redis**
 
 Cache · rate limiting
+
+**Event broker (candidate)**
+
+Decouples the API from analytics · Redis Streams, NATS JetStream, RabbitMQ, or Kafka
 
 **Background worker**
 
@@ -221,9 +237,11 @@ Rules:
 - Database-specific code stays outside the domain.
 - Avoid unnecessary interfaces that have only one consumer and no meaningful boundary.
 - Keep application nodes stateless. State that must be consistent across nodes — sessions, rate-limit counters, caches, sequences — lives in PostgreSQL or Redis, never in process memory.
+- Idempotency records for create requests live in PostgreSQL and commit in the same transaction as the link insert. Never keep idempotency state in process memory, and scope keys to the client identity once authentication exists.
 - Enforce cluster-wide invariants with database constraints, not in-process checks. The unique short-code index is the authority under concurrency; no distributed lock is required for uniqueness.
 - Run database migrations as a deployment step, never at application startup. Multiple nodes must not race to migrate.
 - Design background work with atomic claiming (`SELECT ... FOR UPDATE SKIP LOCKED`) or leader election; never assume a single worker process.
+- Deliver analytics events through a transactional outbox and a broker; at-least-once is the default assumption, so consumers must be idempotent and event handling must tolerate duplicates.
 - Treat clock skew as expected across nodes. Application-generated timestamps are acceptable with NTP-synchronized hosts, but cross-node ordering is only approximate. One authoritative clock (PostgreSQL time returned via `RETURNING`) is the alternative if strict ordering becomes necessary.
 - Expose readiness separately from liveness before multi-node rollout, and use request IDs for cross-node log correlation.
 
@@ -254,10 +272,17 @@ go-shorter/
 │   │   └── router.go
 │   │
 │   ├── repository/
-│   │   └── postgres/
+│   │   └── postgres/          # Handwritten adapter
+│   │       ├── queries/       # Handwritten SQL
+│   │       └── sqlcgen/       # Generated Go
 │   │
 │   ├── cache/
 │   │   └── redis/
+│   │
+│   ├── broker/
+│   │   └── redisstreams/
+│   │
+│   ├── analytics/
 │   │
 │   └── worker/
 │
@@ -272,6 +297,7 @@ go-shorter/
 ├── .gitignore
 ├── compose.yaml
 ├── go.mod
+├── sqlc.yaml                  # Planned in CORE-04a
 └── README.md
 ```
 
@@ -284,7 +310,10 @@ The guiding principle is to introduce packages when actual responsibilities emer
 | Language         | Go                          | Backend implementation                  |
 | HTTP             | Standard library `net/http` | API and routing                         |
 | Database         | PostgreSQL                  | Persistent source of truth              |
+| Database driver  | `pgx/v5` (`pgxpool`)        | Runtime PostgreSQL access and typed SQLSTATE errors for collision detection; planned for CORE-04a. |
+| Typed SQL        | [`sqlc`](https://docs.sqlc.dev/) | Build-time generator for typed Go bindings over handwritten SQL; selected for CORE-04a, not yet integrated. |
 | Migrations       | Goose                       | Version-controlled schema changes       |
+| Idempotency      | PostgreSQL-backed key table | Atomic with link creation; no new dependency |
 | Cache            | Redis                       | Read caching and rate limiting          |
 | Containerization | Docker                      | Reproducible environments               |
 | Orchestration    | Docker Compose              | Local and initial production deployment |
@@ -293,7 +322,26 @@ The guiding principle is to introduce packages when actual responsibilities emer
 | Metrics          | Prometheus                  | Application metrics                     |
 | Dashboards       | Grafana                     | Operational visibility                  |
 
-We have not committed to a specific ORM or database query-generation tool. Avoid introducing one without evaluating whether it actually helps.
+**Why `sqlc` now:** CORE-04a introduces the first PostgreSQL queries, so adopting it there avoids writing and then replacing manual parameter binding and row scanning. Handwritten `pgx` alone would have fewer moving parts for one insert, but typed bindings are more useful as CORE-04b adds transactional queries and CORE-05 adds lookups. Unlike an ORM, `sqlc` keeps SQL explicit. The trade-off is a pinned generator and a CI check to keep generated code in sync. `pgx` still owns connections and transactions; Goose still applies migrations. The handwritten adapter maps generated types and database errors at its boundary; neither leaks into the service or domain.
+
+**Dependency policy (updated December 3, 2026).** The standard library remains the default. A dependency is justified when it solves a genuinely complex problem — a protocol implementation, typed database access, distributed caching, metrics exposition — that would otherwise take disproportionate time or carry real correctness risk. Each addition requires a short written decision: the problem, the alternatives considered, and the trade-offs accepted. Prefer narrow libraries that stay within `net/http` idioms (for example `chi` over `gin`) and keep dependencies out of the domain layer; no dependency may own business rules. Routing and middleware stay on the standard library unless composition becomes genuinely unwieldy. Saving a little time is not by itself a reason to adopt a library; avoiding a library is not by itself a virtue.
+
+**Technology candidates (not yet adopted).** Tools worth knowing about now, to be evaluated when their problem actually appears. Being listed here is not a commitment; each adoption still needs the short written decision described above.
+
+| Problem | Candidate | Evaluation note |
+| --- | --- | --- |
+| Integration-test database | `testcontainers-go` | Disposable real PostgreSQL per test run; heavier than env-guarded tests against the Compose database. |
+| Short-code obfuscation / zero-collision generation | Format-preserving encryption (FF1/FF3-1) | Deferred. Requires a vetted crypto library, key management and rotation, and a sequence for the counter; custom aliases still share the namespace. Do not hand-roll. |
+| Event broker / message queue | Redis Streams, NATS JetStream, RabbitMQ, Kafka | Selected in Phase 4 with an ADR. Redis Streams is the low-ops default because Redis is already in the stack; Kafka is heavier to run on a small VPS. |
+| Test assertions and diffs | `go-cmp` | Readable diffs; test-only ergonomics. Adopt only when hand-written comparisons get noisy. |
+| Static and vulnerability checks | `golangci-lint`, `govulncheck` | Tooling, not runtime dependencies; minimal CI starts in Phase 1, expanded in Phase 5. |
+| Redis client | `redis/go-redis/v9` | Standard narrow client; planned for Phase 3. |
+| Single-node rate limiting | `golang.org/x/time/rate` | Useful for a local limiter; not a substitute for distributed Redis-backed limiting. |
+| Metrics exposition | `prometheus/client_golang` | Standard Prometheus client; planned for Phase 5. |
+| Distributed tracing | OpenTelemetry Go | Genuinely complex; do not hand-roll. Planned for Phase 6. |
+| Contract-first API tooling | OpenAPI + `oapi-codegen` | A checked-in OpenAPI spec is a Phase 1 portfolio artifact after CORE-05; code generation remains optional. |
+| Load testing | `k6` or `vegeta` | Baseline run after CORE-05; rigorous methodology and published p95/p99 in Phase 5. |
+| Routing/middleware fallback | `chi` | Escape hatch only if stdlib middleware composition becomes genuinely unwieldy; handlers stay `http.Handler`-compatible. |
 
 We also explicitly decided not to make AWS a requirement. You do not have AWS infrastructure, and the project should remain deployable on an ordinary VPS.
 
@@ -306,7 +354,7 @@ Load balancer / reverse proxy
         |
    N stateless API replicas
         |
-   PostgreSQL primary (single writer) + shared Redis
+   PostgreSQL primary (single writer) + shared Redis + event broker (candidate)
         |
    Worker pool (when analytics and background work exist)
 ```
@@ -322,6 +370,8 @@ Rules:
 - Distributed rate limiting uses shared state in Redis, not per-node counters.
 
 **Microservices stance.** The project does not adopt microservices wholesale. When a component genuinely diverges — for example, analytics ingestion has a different scaling profile from redirects — it can be extracted incrementally with the strangler fig pattern: preserve the public HTTP contract, move one responsibility out, give it its own data ownership, communicate through an event stream, and document the migration. The first natural extraction candidate is the analytics pipeline. A distributed monolith (services sharing a database or communicating through synchronous call chains) is explicitly avoided.
+
+**Extraction order and guardrails.** Analytics is first because its scaling profile and delivery semantics are naturally asynchronous. A redirect/read-path service is a later candidate only if load evidence shows it needs independent scaling, and it requires a data-distribution design (read model or replication) because redirects must not call the link-management service synchronously. Authentication is a candidate only when a product or team boundary justifies it. Every extraction needs a measured trigger, an ADR, its own data ownership, an asynchronous or versioned interface, failure testing, and a rollback plan. Do not split services that share a database; that is a distributed monolith, not microservices.
 
 ## 4. Product functionality and implementation roadmap
 
@@ -357,7 +407,7 @@ Current milestone
 
 This is the immediate development focus.
 
-The seven current GitHub issues are organized as follows:
+The seven current GitHub issues are organized as follows. CORE-04 is split into two plan steps — 04a basic create and 04b idempotent create — so each change stays reviewable; the split is a plan amendment, not a new GitHub issue.
 
 **P0 — Required for core functionality**
 
@@ -379,7 +429,7 @@ The seven current GitHub issues are organized as follows:
 - Represent expiration and active state.
 - Test migration up and rollback.
 
-**CORE-03 / GitHub #3 — Short-code generation (implemented in working tree)**
+**CORE-03 / GitHub #3 — Short-code generation (implemented and committed)**
 
 - Generate URL-safe codes.
 - Use cryptographically secure randomness.
@@ -387,14 +437,49 @@ The seven current GitHub issues are organized as follows:
 - Documented default length: 8 Base58 characters.
 - Ensure concurrency cannot create duplicate active codes; the unique database constraint enforces this, with retry in CORE-04.
 
-**CORE-04 / GitHub #4 — Create short-link API**
+**CORE-04a / GitHub #4 — Create short-link API (basic create)**
 
+- Start at the PostgreSQL adapter: add `sqlc.yaml` with the Goose migrations as schema input and `sql_package: "pgx/v5"`. Write the first named query, `CreateLink :one`, as an `INSERT … RETURNING` in `internal/repository/postgres/queries/`.
+- Pin the `sqlc` CLI version, document `sqlc generate`, and check generated Go into `internal/repository/postgres/sqlcgen/`. Normal builds should not need the generator; once CI exists, regenerate with the pinned version and fail on drift.
+- Wrap the generated query in the handwritten adapter. Translate SQLSTATE `23505` for the short-code unique constraint into the code-conflict error; the service retries generated codes and returns a conflict for custom aliases.
 - Implement `POST /api/v1/links`.
 - Validate destination URL.
 - Support optional custom aliases.
 - Return 409 for duplicate aliases.
 - Support optional expiration.
+- Return `201 Created` with a `Location` header and the link representation.
+- Update the OpenAPI contract before implementation.
 - Document request and response formats.
+
+**CORE-04b — Idempotent create-link requests (plan amendment)**
+
+Retries after a client timeout or disconnect must not create duplicate links. The client opts in with an `Idempotency-Key` header on `POST /api/v1/links`; without the header, behavior is unchanged. This is a deliberate expansion beyond the original issue and should be recorded on the issue when implemented.
+
+Semantics:
+
+- The key is an opaque, case-sensitive string of 1–255 bytes. Reject an empty or overlong key with `400 Bad Request`.
+- The first request claims the key row at the start of its transaction, then creates the link and fills in the response record before committing. Claiming first is what prevents two concurrent transactions from each creating a link, and the link insert and record commit or roll back together.
+- A retry with the same key and the same request fingerprint returns the stored `201 Created` response, including `Location`, with `Idempotent-Replayed: true`; no second link is created.
+- A request with the same key but a different fingerprint returns `409 Conflict` with error code `idempotency_key_reuse`.
+- Concurrent requests with the same key serialize on the key row in PostgreSQL; the later request waits for the first to commit, then replays. If the row lock exceeds the request timeout, return `409 Conflict` with code `idempotency_key_in_progress` so the client can retry. No in-process lock is used.
+- The fingerprint is SHA-256 over the method, path, and a canonical encoding of the parsed request — not the raw bytes — so JSON whitespace and property order do not cause false conflicts.
+- Keys expire after 24 hours. Expiry is enforced at read time; an expired key is ignored and may be reused, creating a new link. Physical deletion is deferred to the Phase 4 worker, with an index on `expires_at` to make cleanup cheap.
+- Only committed successful responses are stored. Validation failures and transaction rollbacks leave no record, so a corrected retry proceeds normally.
+- Scope the key as `(scope, key)` in the first migration. `scope` is `public` until authentication exists, then the API-key or owner identity. This is a security boundary: stored response bodies must not be replayable across tenants. Until authentication exists, clients must use high-entropy keys and accept that the namespace is shared.
+- Idempotency applies only to `POST /api/v1/links` in v1. Extending it to other mutations requires its own contract decision.
+
+Storage and placement:
+
+- Append-only Goose migration adding `idempotency_keys`; do not fold it into the existing `links` migration.
+- Table columns: `scope`, `key`, `request_hash BYTEA`, `status_code SMALLINT`, `response_body JSONB`, `response_headers JSONB`, `created_at TIMESTAMPTZ`, `expires_at TIMESTAMPTZ`; primary key `(scope, key)`.
+- Implement this in the application service and repository layers, not HTTP middleware: the record must share the link-insert transaction. The handler only validates and passes the header through.
+- Reuse the `pgx` transaction and bind the generated queries to it with `WithTx`, so the key operations and the link insert use the same transaction. Use `crypto/sha256` and `encoding/json` for fingerprinting and response storage; no new dependency.
+- Record the replay, fingerprint, conflict, and storage semantics in an ADR as part of the portfolio baseline's ADR work.
+
+Contract and tests:
+
+- Update the OpenAPI contract before implementation: optional `Idempotency-Key` parameter, `Idempotent-Replayed` response header, `409` responses, and examples.
+- Tests: first request versus replay; same key with a different body; concurrent requests against one database; expired key; missing key; a rollback leaves no key row; and two service instances sharing one database to prove multi-node correctness.
 
 **CORE-05 / GitHub #5 — Redirect endpoint**
 
@@ -405,7 +490,19 @@ The seven current GitHub issues are organized as follows:
 - Prevent disabled links from redirecting.
 - Integration-test redirect behavior.
 
-These acceptance criteria come directly from the current GitHub issues.
+The P0 roadmap follows the current GitHub issues with the CORE-04 amendments noted above; the milestone below is a portfolio addition.
+
+**Milestone — portfolio baseline (after CORE-05, alongside or before CORE-06/07)**
+
+Cross-cutting deliverables, not product features. Some can start earlier; none should wait for Phase 5.
+
+- **CI, immediately:** GitHub Actions running formatting checks, `go vet ./...`, `go test -race ./...`, and `govulncheck ./...`. Expand with integration tests and image publishing later.
+- **Containerized API:** a multi-stage Dockerfile plus an API service in Compose, so `docker compose up` runs the full stack. Migrations stay a deploy step, never an application-startup action.
+- **API contract:** a checked-in `docs/openapi.yaml` for create and redirect, with request/response examples. `oapi-codegen` remains optional.
+- **ADRs:** create `docs/adr/` and record the decisions already made — modular monolith, standard-library HTTP, Base58 generation, the database constraint as the uniqueness authority, application-owned timestamps, the dependency policy, and `pgx` with `sqlc`. One ADR per significant decision from here on.
+- **Performance baseline:** Go benchmarks for code generation and the redirect path, plus a `k6` or `vegeta` run. Publish the numbers in the README; Phase 5 deepens the methodology.
+- **First deployment:** API, PostgreSQL, and Caddy with HTTPS on the VPS, migrations applied as a deploy step, health checked, live URL in the README. This is the strongest single portfolio signal; do not wait until every feature exists.
+- **README as landing page:** purpose, architecture, quickstart, API examples, configuration, trade-offs with ADR links, benchmark results, and status.
 
 **P1 — Complete link management and request infrastructure**
 
@@ -415,6 +512,7 @@ These acceptance criteria come directly from the current GitHub issues.
 - Update link properties.
 - Deactivate links.
 - Respect expiration.
+- List links with stable, cursor-based pagination and basic filtering; document why cursor-based rather than offset-based.
 - Add ownership enforcement when authentication is implemented.
 
 **CORE-07 / GitHub #7 — Error handling and middleware**
@@ -430,17 +528,16 @@ These acceptance criteria come directly from the current GitHub issues.
 
 Planned capabilities:
 
-- User registration and authentication.
-- Password hashing.
-- Session or token-based authentication.
-- Ownership of links.
-- Authorization checks.
-- Rate limiting.
+- API-key authentication with hashed secrets (recommended default) or token-based sessions.
+- Ownership of links and authorization checks.
+- Rate limiting (design here; Redis-backed implementation in Phase 3).
 - Input validation and abuse prevention.
 - Secure HTTP headers.
 - Protection against open-redirect-related abuse and malicious URLs.
 
-The exact authentication mechanism is not yet frozen. It should be selected when we reach this phase rather than introducing it prematurely.
+The exact authentication mechanism is not frozen; API keys are the recommended default. Select it at the start of the phase and record the decision in an ADR.
+
+**Scope guard.** Demonstrate authentication and authorization without building an identity product. API keys with hashed secrets plus link ownership are sufficient; user registration, password reset, email verification, and social login are optional stretch goals, not Phase 2 requirements. The portfolio value is in correct authorization and secret handling, not in reimplementing an auth SaaS.
 
 ### Phase 3 — Redis and performance
 
@@ -457,7 +554,9 @@ Planned capabilities:
 
 PostgreSQL remains the source of truth. Redis must never become the only place where important link data exists.
 
-### Phase 4 — Analytics and background processing
+Candidate client: `redis/go-redis/v9`. Distributed rate limiting (Phase 6) requires Redis atomic operations; `golang.org/x/time/rate` remains a single-node tool, not a substitute.
+
+### Phase 4 — Analytics, event broker and background processing
 
 Planned capabilities:
 
@@ -465,11 +564,14 @@ Planned capabilities:
 - Collect timestamps and relevant request metadata.
 - Avoid blocking redirect responses on analytics writes.
 - Process events asynchronously.
+- Deliver events through a transactional outbox and an event broker; assume at-least-once delivery and make consumers idempotent.
+- Select the broker in this phase and record the decision in an ADR; candidates are listed in §3.4.
+- Propagate request and trace identifiers through events so API and worker logs and traces correlate.
 - Aggregate click statistics.
 - Provide link-level analytics.
 - Design retention and cleanup policies.
 
-The background worker is a separate executable but belongs to the same modular monolith project.
+The background worker is a separate executable but belongs to the same modular monolith project until Phase 6 extracts the analytics pipeline.
 
 ### Phase 5 — Operations, performance and production readiness
 
@@ -483,7 +585,7 @@ Planned capabilities:
 - Redis metrics.
 - Structured operational logs.
 - Health and readiness checks.
-- Load testing.
+- Load testing, deepening the Phase 1 baseline with published methodology and p95/p99 results.
 - Benchmarking.
 - Database indexes and query optimization.
 - Backup and restore procedures.
@@ -491,17 +593,21 @@ Planned capabilities:
 - CI/CD.
 - Security hardening.
 
-### Phase 6 — Distributed deployment and selective extraction
+Candidate tooling: `prometheus/client_golang` for metrics exposition; `golangci-lint` and `govulncheck` as CI gates; `k6` or `vegeta` for the load tests. All are evaluated under the dependency policy when this phase starts.
+
+### Phase 6 — Distributed deployment and selective extraction (stretch)
 
 Planned after the core product, Redis, and analytics phases are working. Purpose: demonstrate credible distributed-systems engineering without adopting microservices wholesale.
+
+**Status: optional stretch.** Enter this phase only after Phases 1–5 are complete and a measured trigger exists — for example, analytics ingestion affecting redirect latency, or a load test exposing a specific bottleneck. Prefer deepening Phase 5 evidence over starting this phase; an executed extraction with documented evidence is stronger than several half-built distributed components.
 
 Planned capabilities:
 
 - Deploy two or more stateless API replicas behind a load balancer or reverse proxy, sharing one PostgreSQL primary and one Redis.
 - Readiness checks and rolling deployments; migrations applied as a deploy step before new replicas start.
 - Distributed rate limiting backed by Redis with atomic operations.
-- Analytics ingestion through an outbox and event stream (Redis Streams or an equivalent broker, to be selected), with idempotent consumers and consumer groups.
-- Extract the analytics pipeline into a separate service or process with its own data ownership; document the strangler migration and its trade-offs.
+- Operate the analytics pipeline as an independently deployable worker or service with consumer groups, idempotent consumers, and its own data ownership; the outbox and broker were established in Phase 4.
+- Document the strangler migration and its trade-offs: preserved HTTP and event contracts, the new service's data ownership, rollout, and rollback.
 - OpenTelemetry tracing from the HTTP request through database and Redis access to stream consumption.
 - Failure testing: kill a replica, simulate a Redis outage, force duplicate delivery, and verify the system degrades predictably.
 - Load testing with published p95/p99 latency, throughput, and cache-hit-ratio evidence.
@@ -551,6 +657,8 @@ The workflow:
 7. **Commit and update GitHub**
 
    Provide a clear commit message, update issue status, and document any remaining work.
+
+**Definition of done for every issue:** implementation and tests; `gofmt`, `go vet`, and `go test -race ./...` green; affected docs updated in the same change; errors classified and mapped to responses without leaking internals; no sensitive data logged; manual verification (curl, psql, or equivalent); and a focused commit message. A change you cannot explain line by line is not done.
 
 ### 5.2 Git workflow
 
@@ -614,6 +722,8 @@ gofmt -w .
 ```
 
 Integration tests should use a reproducible database environment, preferably Docker Compose.
+
+When env-guarded integration tests stop being enough, evaluate `testcontainers-go` for disposable PostgreSQL instances. `go-cmp` is an optional candidate for readable assertion diffs. Neither is adopted yet; both are listed in the §3.4 candidates table.
 
 ### 5.4 Engineering conventions
 
@@ -790,6 +900,10 @@ Private access
 
 Private access
 
+**Event broker (candidate)**
+
+Analytics delivery · private access
+
 **Persistent storage and backups**
 
 Database volume · Backup files · Recovery procedures
@@ -920,7 +1034,7 @@ Backups should eventually be automated and transferred off-server. We discussed 
 
 ### 7.6 CI/CD
 
-CI/CD is part of the production-readiness roadmap, not yet an implemented deployment guarantee.
+CI/CD is introduced progressively rather than at the end of the project: a minimal GitHub Actions pipeline starts as soon as the first write endpoint exists, and expands in Phase 5. It is not yet an implemented deployment guarantee.
 
 The intended GitHub Actions pipeline:
 
@@ -949,6 +1063,8 @@ Production deployment
 Health verification
 ```
 
+The pipeline's static and security gates are candidates for `golangci-lint` (linting) and `govulncheck` (dependency vulnerabilities). Both are tooling, not runtime dependencies. Stage 1 (Phase 1): formatting, vet, unit and race tests, `govulncheck`. Stage 2 (Phase 5): integration tests, Docker build and publishing, deployment automation.
+
 We should introduce automation progressively rather than spending too much time building deployment infrastructure before the core application exists.
 
 ## 8. Important decisions and things not to change casually
@@ -959,6 +1075,7 @@ We should introduce automation progressively rather than spending too much time 
 | PostgreSQL as source of truth     | Reliable persistence                                       |
 | Redis as a supporting component   | Performance and rate limiting, not primary storage         |
 | Go standard HTTP library          | Learn Go fundamentals and keep dependencies lean           |
+| Dependencies as tools, not architecture | Standard library first; a narrow library only for a genuinely complex problem, with a written rationale |
 | Goose migrations                  | Explicit and reviewable schema changes                     |
 | Caddy                             | Straightforward reverse proxy and automatic HTTPS          |
 | Docker Compose                    | Sufficient for initial development and deployment          |
@@ -968,7 +1085,10 @@ We should introduce automation progressively rather than spending too much time 
 | Incremental issues                | Avoid oversized implementations and difficult reviews      |
 | Horizontal scaling over microservices | Deploy stateless replicas; avoid the microservice operational tax |
 | Selective extraction via strangler fig | Add distributed capability only when a measured need appears |
+| Event-driven analytics | Transactional outbox, at-least-once delivery, idempotent consumers; decouples ingestion and enables extraction |
+| Observability | Structured logs, request IDs, metrics, and traces; required to debug a multi-component system |
 | Database constraints for cluster-wide invariants | Correctness under concurrency across nodes |
+| Idempotent create requests | Client opt-in via `Idempotency-Key`; the PostgreSQL record commits with the link, and keys are scoped per client |
 | Stateless nodes, shared state in PostgreSQL and Redis | Safe multi-node deployment and restarts |
 | Migrations as a deploy step, append-only once shared | Prevent multi-node migration races |
 
@@ -990,7 +1110,7 @@ We should introduce automation progressively rather than spending too much time 
 
 ## 9. CORE-03: short-code generation (implemented)
 
-CORE-03 is implemented in `internal/domain/shortcode.go`, with external tests in `internal/domain/shortcode_test.go` and white-box alphabet invariants in `internal/domain/shortcode_internal_test.go`. The implementation and tests are in the working tree and are pending commit. GitHub issue #3 remains open in the tracker until it is closed manually.
+CORE-03 is implemented in `internal/domain/shortcode.go`, with external tests in `internal/domain/shortcode_test.go` and white-box alphabet invariants in `internal/domain/shortcode_internal_test.go`. The implementation and tests are committed. GitHub issue #3 remains open in the tracker until it is closed manually.
 
 CORE-01 (domain model) and CORE-02 (database schema and migrations) are committed.
 
@@ -1010,7 +1130,7 @@ The design discussion covers:
 4. Why `crypto/rand` is required and why `math/rand` is unacceptable even when seeded from crypto.
 5. Where generation lives (domain versus a separate package) and why.
 6. How collisions are handled: generate, insert, retry on unique violation; the database constraint is the concurrency guarantee, the retry is recovery.
-7. Why deterministic ID encoding and in-memory counters are rejected for a public shortener.
+7. Why deterministic ID encoding and in-memory counters are rejected for a public shortener. Deterministic ID encoding is reopened as a deferred counter + format-preserving-encryption idea; see below.
 
 Final decisions:
 
@@ -1020,6 +1140,8 @@ Final decisions:
 - Mapping: `idx := b & 0x3F`; accept `idx < 58`; reject 58–63. The rejection rate is 6/64 = 9.375%.
 - Location: `internal/domain/shortcode.go`, preserving the standard-library-only domain.
 - Collision retry loop: implemented in CORE-04 with the repository and service, using SQLSTATE `23505` and `errors.Is`; not implemented in CORE-03.
+
+**Deferred alternative (December 3, 2026).** Counter + format-preserving encryption (the `TODO` noted in `shortcode.go`) would remove generated-vs-generated collisions. It is not adopted for CORE-04: it requires a separate sequence, a vetted FF1/FF3-1 implementation, and key management and rotation, and custom aliases still share the namespace, so conflict handling remains. Revisit as an ADR after the portfolio baseline if it is still interesting.
 
 Testability note: because the generator hardcodes `crypto/rand`, the tests verify the observable contract (length, alphabet membership, invalid lengths, default length, and concurrency) rather than a fixed byte stream. Deterministic mapping and reader-failure tests require an injectable reader or an unexported generation helper.
 
@@ -1046,21 +1168,27 @@ The following decisions should be made when their relevant implementation phases
 | Authentication mechanism                | Not finalized    |
 | Password hashing library                | Not selected     |
 | API token versus session design         | Not finalized    |
-| PostgreSQL query-generation approach    | Not selected     |
+| Integration-test database               | `testcontainers-go` versus env-guarded Compose tests; not selected |
+| API contract tooling                    | OpenAPI + `oapi-codegen`; optional |
 | Redis cache invalidation strategy       | To be designed   |
 | Analytics event delivery mechanism      | Not selected     |
 | Worker job architecture                 | To be designed   |
 | Metrics naming and dashboard design     | To be designed   |
-| CI/CD deployment mechanism              | Planned          |
+| CI/CD deployment mechanism              | Planned (`golangci-lint` and `govulncheck` as gates) |
+| Load-testing tool                       | `k6` versus `vegeta`; not selected |
 | Backup storage provider                 | Not selected     |
 | Production domain and TLS configuration | To be configured |
-| Microservice extraction triggers | To be defined with evidence (scaling profile, availability, team ownership) |
-| Event broker for analytics extraction | Not selected (Redis Streams versus NATS/SQS) |
+| Microservice extraction triggers | Measured evidence required; analytics first, then only redirect/read path or auth with a data-ownership design |
+| Service extraction targets | No service-per-noun decomposition; shared databases are forbidden; each extraction needs its own data ownership |
+| Event broker / message queue | Selected in Phase 4: Redis Streams (default candidate), NATS JetStream, RabbitMQ, or Kafka |
+| Message delivery semantics | Transactional outbox + at-least-once + idempotent consumers; designed in Phase 4 |
+| Short-code collision strategy | Random code + unique constraint + retry for CORE-04; counter + FPE deferred to an ADR |
+| Tracing instrumentation and sampling | To be designed with OpenTelemetry in Phase 6 |
 | Multi-region or multi-primary database strategy | Out of scope until a concrete need exists |
-| Idempotency key design for create-link requests | To be designed when the API is implemented |
+| Idempotency cleanup job | Design decided in CORE-04b; 24-hour TTL is enforced at read time, physical deletion is deferred to the Phase 4 worker |
 | Readiness check contents | To be designed with database and Redis integration |
 
-The next agent should not interpret these as permission to introduce arbitrary dependencies immediately.
+The next agent should not interpret these as permission to introduce arbitrary dependencies; apply the dependency policy in §3.4.
 
 ## 11. Instructions for the next AI coding agent
 
@@ -1091,9 +1219,9 @@ The project should eventually support:
 - Redis caching and rate limiting
 - Link lifecycle management
 - Authentication and authorization
-- Analytics
+- Analytics delivered through an outbox and message queue
 - Background processing
-- Monitoring and observability
+- Monitoring and observability (metrics, logs, traces)
 - Production deployment
 - Horizontal scaling across multiple stateless nodes
 - Selective service extraction with independently deployable components
@@ -1114,12 +1242,14 @@ The project should eventually support:
 12. Keep domain logic independent of HTTP and database libraries.
 13. Keep the application horizontally scalable: stateless nodes, shared PostgreSQL and Redis, database constraints for cluster-wide invariants, and migrations as a deploy step.
 14. Do not rewrite as microservices wholesale. Extract selectively with the strangler fig pattern only when a measured trigger appears.
+15. Follow the dependency policy in §3.4: standard library first, narrow libraries only with a written rationale, and no dependencies in the domain layer.
+16. Optimize for portfolio depth: finish and evidence a vertical slice before starting the next phase; GitHub issues may be reordered or amended when justified.
 
 #### Current implementation checkpoint
 
-`CORE-02` is the last committed checkpoint (December 2, 2026). `CORE-03` — Base58 short-code generation — is implemented with passing tests in the working tree; its commit is pending. The next planned task is `CORE-04` — create the short-link API.
+`CORE-03` is the last committed checkpoint (December 2, 2026). The next planned task is `CORE-04` — create the short-link API — split into 04a (basic create) and 04b (idempotent create).
 
-The existing application has configuration management, HTTP server setup, routing, health checks, structured logging, graceful shutdown, signal handling, HTTP timeouts, and Docker Compose PostgreSQL infrastructure. The link domain model (`internal/domain/link.go`) and the `links` schema with named integrity constraints are committed. The Base58 generator (`internal/domain/shortcode.go`) and its tests are present in the working tree. `go test -race ./...`, `go vet ./...`, and `gofmt` pass. Migration up/down was verified locally with Goose.
+The existing application has configuration management, HTTP server setup, routing, health checks, structured logging, graceful shutdown, signal handling, HTTP timeouts, and Docker Compose PostgreSQL infrastructure. The link domain model (`internal/domain/link.go`) and the `links` schema with named integrity constraints are committed. The Base58 generator (`internal/domain/shortcode.go`) and its tests are present and committed. `go test -race ./...`, `go vet ./...`, and `gofmt` pass. Migration up/down was verified locally with Goose.
 
 Inspect the actual repository before assuming every detail is complete.
 
@@ -1129,8 +1259,8 @@ The current Core URL Shortening milestone contains:
 
 - #1 — 01 - Define link domain model (P0) — implemented
 - #2 — Implement database schema and migrations (P0) — implemented
-- #3 — Implement short-code generation (P0) — implemented in working tree; commit pending
-- #4 — Create short-link API (P0) — next
+- #3 — Implement short-code generation (P0) — implemented and committed
+- #4 — Create short-link API (P0) — next: 04a basic create, then 04b idempotency
 - #5 — Implement redirect endpoint (P0)
 - #6 — CRUD and link lifecycle (P1)
 - #7 — Error handling and middleware (P1)
@@ -1141,9 +1271,11 @@ Start with GitHub issue #4:
 
 [https://github.com/gitgotgon/go-shorter/issues/4](https://github.com/gitgotgon/go-shorter/issues/4)
 
-Implement the short-link creation API: the repository and service for inserts, custom aliases, `409 Conflict` for duplicate aliases, optional expiration, and the insert-retry-on-`23505` collision loop using `errors.Is`.
+Start 04a with the `sqlc`-backed PostgreSQL adapter and its first `CreateLink` query (see §4). Then wire up the service and HTTP endpoint for custom aliases, `409 Conflict` for duplicate aliases, optional expiration, and the insert-retry-on-`23505` collision loop using `errors.Is`. Once basic create works end to end, implement 04b from the design in §4: optional `Idempotency-Key`, a PostgreSQL-backed record committed in the same transaction as the link, replay and conflict semantics, and multi-node tests.
 
 Do not skip ahead to redirect endpoints, Redis, or analytics before the creation path works end to end.
+
+After CORE-05, complete the portfolio baseline in §4 — CI, containerized API, OpenAPI, ADRs, performance baseline, and first deployment — before or alongside CORE-06/07. It is part of Phase 1, not optional polish.
 
 #### Future roadmap
 
@@ -1153,11 +1285,11 @@ Phase 2: Authentication and security.
 
 Phase 3: Redis caching and performance.
 
-Phase 4: Analytics and background processing.
+Phase 4: Analytics, event broker/message queue, and background processing.
 
 Phase 5: Production readiness, observability, load testing, CI/CD, backups, and optimization.
 
-Phase 6: Distributed deployment, multi-node hardening, and selective analytics extraction.
+Phase 6: Distributed deployment, multi-node hardening, distributed tracing, and selective service extraction (optional stretch).
 
 Expand the GitHub backlog incrementally as phases approach.
 
@@ -1173,7 +1305,7 @@ For every issue:
 6. Write appropriate tests.
 7. Run formatting, tests, and relevant static checks.
 8. Review the changes for correctness and maintainability.
-9. Update every document affected by the change: `docs/PROJECT_PLAN.md` for status and design, `CLAUDE.md` for architecture guidance, and `README.md` for project structure.
+9. Update every document affected by the change: `docs/PROJECT_PLAN.md` for status and design, `AGENTS.md` for architecture and working rules, and `README.md` for project structure.
 10. Summarize files changed, implementation decisions, and verification results.
 11. Provide a suggested commit message.
 
@@ -1248,12 +1380,13 @@ Continue from the existing implementation. Do not recreate the foundation or red
 | Phase                                | Status               |
 | ------------------------------------ | -------------------- |
 | Foundation                           | Complete             |
-| Core URL shortening                  | Current phase — CORE-01 and CORE-02 committed; CORE-03 implemented in working tree; CORE-04 next |
-| Authentication and security          | Planned              |
+| Core URL shortening                  | Current phase — CORE-01..03 committed; CORE-04 next (04a basic create, 04b idempotency); CORE-05 then the portfolio baseline |
+| Portfolio baseline (CI, container, OpenAPI, ADRs, deploy) | Planned after CORE-05; minimal CI can start immediately |
+| Authentication and security          | Planned, with a scope guard |
 | Redis and performance                | Planned              |
-| Analytics and background processing  | Planned              |
-| Operations and production readiness  | Planned              |
-| Distributed deployment and selective extraction | Planned after the core phases |
+| Analytics, event broker and background processing | Planned — broker selected in Phase 4 |
+| Operations, observability and production readiness | Planned — metrics/logs in Phase 5, tracing in Phase 6 |
+| Distributed deployment and selective extraction | Optional stretch — only after Phases 1–5, with a measured trigger |
 
 Qualitative roadmap status, not measured implementation percentages.
 
