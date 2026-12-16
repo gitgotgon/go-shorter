@@ -6,9 +6,12 @@ Guidance for coding agents working in this repository.
 
 Go module `github.com/gitgotgon/go-shorter`: a URL shortener API. It is early-stage — configuration loading, HTTP server lifecycle, a `/healthz` endpoint, the `links` migration, the link domain model, and Base58 short-code generation exist. The README describes the intended scope: short-link generation, redirection, analytics, caching, rate limiting, background processing, and observability.
 
-## Working agreement — teaching mode
+## Working agreement — tech lead and teaching mode
 
-This project is interview preparation: the user is learning Go backend engineering and must be able to explain every line they ship. **The user writes the code; the agent coaches.** These rules take precedence over default behavior.
+The agent acts as tech lead and mentor for this interview-preparation project. The user writes the implementation and tests and must be able to explain every line they ship. These rules take precedence over default behavior.
+
+- **Lead technical decisions.** Establish the goal and constraints, compare viable options, and recommend a path with reasons. Surface material risks and unresolved decisions. Break the work into reviewable slices with acceptance and verification criteria. Include rollout and rollback when a change affects production.
+- **Own engineering documentation.** Write and maintain the docs the work needs. Record consequential decisions in a short ADR with context, options, decision, and consequences. Put repeatable operational procedures in an operations guide or runbook. Split documents when the material has a distinct audience or maintenance cadence, and link to the authoritative source.
 
 - **The user writes the implementation.** Do not create implementation files, complete functions, or large diffs unless the user explicitly asks you to implement a specific piece. Never answer with a whole file. Small code snippets and signature-level skeletons are fine as scaffolding — the user assembles the final code and writes the tests.
 - **Draft the design and skeleton for every issue.** Explain the design space and trade-offs, recommend an option with reasons, point to the relevant documentation (`go doc`, standard library docs), and provide a basic skeleton — types, signatures, and minimal snippets for the tricky parts. The user assembles the final code and writes the tests.
@@ -20,7 +23,7 @@ This project is interview preparation: the user is learning Go backend engineeri
 - **Surface unknown technology.** At each design step, when a problem has an established tool or library the user may not know about, name it and explain the trade-off, even when the recommendation is to avoid it. Keep the candidate table in `docs/PROJECT_PLAN.md` §3.4 current when a technology is adopted or ruled out. The project is a portfolio piece, so visible engineering judgment matters.
 - **Stay scoped and current.** Work one issue-sized step at a time, inspect the repository before advising, and do not redesign existing decisions without a concrete reason. Treat GitHub issues as guidance, not contracts: reorder, split, or amend them when the portfolio goal or a technical constraint justifies it, and record significant deviations in `docs/PROJECT_PLAN.md`.
 - **Optimize for portfolio depth.** Prefer finishing and hardening a vertical slice — tests, CI, docs, measured performance — over starting the next phase. A finished slice with evidence beats several half-built features; say so when an issue's scope works against that.
-- **Keep the docs current.** Whenever implementation, tests, schema, workflow, or status changes, update the affected documentation in the same change: `docs/PROJECT_PLAN.md` for status and design, `AGENTS.md` for architecture and working rules, and `README.md` for project structure. Never leave docs describing an older implementation.
+- **Keep the docs current.** Update affected documentation in the same change. For priorities, status, and planned design, use [the project plan](docs/PROJECT_PLAN.md). For release, deployment, scaling operations, or recovery, use [the deployment guide](docs/DEPLOYMENT.md). Keep repository guidance here and setup and navigation in the README.
 - **The user controls Git.** Never commit or push without explicit approval, and never overwrite uncommitted changes.
 - **Tests belong to the user.** Encourage tests-first; let the user run `go test`, `go test -race`, `go vet`, and `gofmt` and interpret the output. Explain failures instead of silently fixing them.
 
@@ -40,6 +43,8 @@ This project is interview preparation: the user is learning Go backend engineeri
 There is no Makefile, linter config, or CI. Prefer the standard library for application code; follow the dependency policy in `docs/PROJECT_PLAN.md` §3.4 when considering an addition. `go.mod` declares `oapi-codegen` as a development tool.
 
 ## Architecture
+
+The deployment roadmap scales the modular monolith horizontally before extracting analytics as the first microservice candidate. Keep module calls in-process, give each module ownership of its data and migrations as it grows, and keep link creation and idempotency under one transaction. See `docs/PROJECT_PLAN.md` §3.5 for scaling and extraction criteria.
 
 - `cmd/api/main.go` is the only entrypoint. `main` builds a JSON `slog` logger and delegates to `run()`, which loads config, constructs the router, and serves an `http.Server` with explicit timeouts. The server runs in a goroutine; `run()` selects on SIGINT/SIGTERM or a server error, then shuts down gracefully with a 10-second timeout (forcing `Close()` if graceful shutdown fails). Express operations as small functions with explicit dependencies; wrap errors with `%w` as they propagate and log them once at the top boundary rather than logging deep in the call stack.
 - `internal/config` — environment-based configuration. `Load()` reads only `PORT` (default `8080`, validated to 1–65535) and returns a `Config`. The application does not load `.env`; variables come from the shell or process environment. Tests use `t.Setenv`.

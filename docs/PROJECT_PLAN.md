@@ -1,6 +1,6 @@
-# go-shorter — Project Master Plan & Handoff Document
+# go-shorter project plan
 
-This document consolidates our decisions about your Go URL shortener project, including its architecture, engineering principles, implementation roadmap, development workflow, deployment strategy, and current progress.
+This document tracks the project roadmap, current checkpoint, and architectural decisions. The [deployment guide](DEPLOYMENT.md) covers production operations. The [working agreement](../AGENTS.md) defines how the maintainer and the agent collaborate.
 
 It is written as a handoff document for another AI coding agent. The goal is to give that agent enough context to continue development without redesigning the project, repeating completed work, or making assumptions that conflict with our decisions.
 
@@ -11,7 +11,7 @@ It is written as a handoff document for another AI coding agent. The goal is to 
 - **Architecture:** Production-oriented modular monolith
 - **Database:** PostgreSQL
 - **Cache:** Redis
-- **Deployment:** Docker Compose + Caddy initially; target of horizontally scalable stateless replicas with shared PostgreSQL and Redis
+- **Deployment:** Docker Compose and Caddy on one VPS, followed by stateless modular-monolith replicas and incremental microservice extraction
 - **Observability:** Prometheus + Grafana
 - **Development approach:** Incremental, issue-driven, production-minded engineering
 - **Primary objective:** Build a resume-worthy backend project demonstrating practical Go backend engineering skills.
@@ -34,9 +34,9 @@ The main learning objectives are:
 8. Logging, metrics, monitoring, and operational visibility.
 9. Concurrency and background processing.
 10. Testing, CI/CD, security, and reliability.
-11. Horizontal scalability and distributed deployment readiness: stateless application nodes, shared PostgreSQL and Redis, and selective service extraction only when a measured need justifies it.
+11. Horizontal scaling of the modular monolith, followed by incremental microservice decomposition. Use the scaled monolith as the baseline for each extraction.
 
-**Important architectural decision:** We chose a modular monolith, not microservices. The project should demonstrate good boundaries and maintainability without introducing unnecessary distributed-system complexity. Microservices are not a milestone or a resume checkbox; they are an option exercised incrementally with the strangler fig pattern if a concrete trigger appears — divergent scaling profile, availability requirement, team ownership, or release cadence. A single database-backed API deployed as multiple stateless replicas behind a load balancer already provides a legitimate distributed deployment.
+The modular monolith ships the core product and establishes a production baseline. Phase 6 scales that same application horizontally to measure capacity and expose shared bottlenecks. Phase 7 then demonstrates incremental microservice decomposition, starting with analytics as the preferred candidate. Benchmark the proposed split against operating the worker separately within the monolith and record the expected gain in throughput, isolation, or operating cost.
 
 **Career signal:** The primary objective is a resume-worthy backend project, and interviewers reward depth over breadth. The strongest signal comes from data integrity, concurrency handling, observability, deployment discipline, load-test evidence, and clearly reasoned trade-offs — not from the number of deployable services.
 
@@ -197,8 +197,10 @@ Target architecture, not a claim that every component has already been implement
 - One Go application initially.
 - One deployment unit for the API.
 - Separate background worker process when needed.
-- Modules organized around responsibilities.
-- Avoid microservices until there is a concrete reason.
+- Organize modules around responsibilities as they appear. Link management owns creation, aliases, lifecycle changes, and idempotency. In the monolith, redirects resolve links through a narrow lookup operation, and analytics consumes redirect events.
+- Keep direct Go calls at module seams. Define small interfaces where callers need them and keep HTTP, generated SQL types, and storage details inside their adapters. Put process wiring in the entrypoints.
+- Use a single PostgreSQL instance initially. Give each module one owner for its tables, migrations, and writes. Keep link creation and its idempotency record in the same transaction. When analytics arrives, let it own aggregates and consume events instead of reading link tables directly.
+- Cover outcomes at module interfaces, including conflict, expiration, cancellation, and dependency failures where applicable. Those tests establish the behavior to preserve when an implementation moves to a separate process.
 
 **Hexagonal architecture / ports and adapters**
 
@@ -241,7 +243,7 @@ Rules:
 - Enforce cluster-wide invariants with database constraints, not in-process checks. The unique short-code index is the authority under concurrency; no distributed lock is required for uniqueness.
 - Run database migrations as a deployment step, never at application startup. Multiple nodes must not race to migrate.
 - Design background work with atomic claiming (`SELECT ... FOR UPDATE SKIP LOCKED`) or leader election; never assume a single worker process.
-- Deliver analytics events through a transactional outbox and a broker; at-least-once is the default assumption, so consumers must be idempotent and event handling must tolerate duplicates.
+- When a domain write must publish an event, persist it in an outbox within the same PostgreSQL transaction. Redirects are read-only, so Phase 4 must choose how to accept click events and define what happens when intake is unavailable. Use at-least-once delivery after durable acceptance and make consumers idempotent.
 - Treat clock skew as expected across nodes. Application-generated timestamps are acceptable with NTP-synchronized hosts, but cross-node ordering is only approximate. One authoritative clock (PostgreSQL time returned via `RETURNING`) is the alternative if strict ordering becomes necessary.
 - Expose readiness separately from liveness before multi-node rollout, and use request IDs for cross-node log correlation.
 
@@ -322,7 +324,7 @@ The guiding principle is to introduce packages when actual responsibilities emer
 | Metrics          | Prometheus                  | Application metrics                     |
 | Dashboards       | Grafana                     | Operational visibility                  |
 
-**Why `sqlc` now:** CORE-04a introduces the first PostgreSQL queries, so adopting it there avoids writing and then replacing manual parameter binding and row scanning. Handwritten `pgx` alone would have fewer moving parts for one insert, but typed bindings are more useful as CORE-04b adds transactional queries and CORE-05 adds lookups. Unlike an ORM, `sqlc` keeps SQL explicit. The trade-off is a pinned generator and a CI check to keep generated code in sync. `pgx` still owns connections and transactions; Goose still applies migrations. The handwritten adapter maps generated types and database errors at its boundary; neither leaks into the service or domain.
+**Why `sqlc` now:** CORE-04a introduces the first PostgreSQL queries, so adopting it there avoids writing and then replacing manual parameter binding and row scanning. Handwritten `pgx` alone would have fewer moving parts for one insert, but typed bindings are more useful as CORE-04b adds transactional queries and CORE-05 adds lookups. Unlike an ORM, `sqlc` keeps SQL explicit. The trade-off is a pinned generator and a CI check to keep generated code in sync. `pgx` still owns connections and transactions; Goose still applies migrations. The handwritten adapter maps generated types and database errors at its boundary; neither leaks into the service or domain. See [ADR 0001](adr/0001-use-sqlc-for-postgresql-access.md).
 
 **Dependency policy (updated December 3, 2026).** The standard library remains the default. A dependency is justified when it solves a genuinely complex problem — a protocol implementation, typed database access, distributed caching, metrics exposition — that would otherwise take disproportionate time or carry real correctness risk. Each addition requires a short written decision: the problem, the alternatives considered, and the trade-offs accepted. Prefer narrow libraries that stay within `net/http` idioms (for example `chi` over `gin`) and keep dependencies out of the domain layer; no dependency may own business rules. Routing and middleware stay on the standard library unless composition becomes genuinely unwieldy. Saving a little time is not by itself a reason to adopt a library; avoiding a library is not by itself a virtue.
 
@@ -347,31 +349,17 @@ We also explicitly decided not to make AWS a requirement. You do not have AWS in
 
 ### 3.5 Deployment and scaling posture
 
-The intended deployment is horizontal scaling of the modular monolith, not decomposition into microservices:
+| Milestone | Topology | What it demonstrates |
+| --- | --- | --- |
+| First deployment (§4 portfolio baseline) | Caddy → one Go API process → PostgreSQL on one VPS | Repeatable releases, HTTPS, migrations, and a create/redirect baseline |
+| Horizontal scaling (Phase 6) | Load balancer → multiple stateless Go API replicas, with shared PostgreSQL and Redis and a separately scalable worker pool | Replica replacement, cross-node correctness, and the capacity and cost of scaling each workload |
+| Microservice decomposition (Phase 7) | Replicated modular monolith plus an independently deployed analytics service with its own datastore | Independent rollout and scaling, explicit data ownership, and isolation from analytics failures |
 
-```
-Load balancer / reverse proxy
-        |
-   N stateless API replicas
-        |
-   PostgreSQL primary (single writer) + shared Redis + event broker (candidate)
-        |
-   Worker pool (when analytics and background work exist)
-```
+Use the same application image and public API contract across replica counts. PostgreSQL remains the single authority for link writes and uniqueness. Redis backs shared rate limits and cache entries. Define cache fallback and rate-limit outage behavior explicitly, and make readiness reflect dependencies needed to serve traffic. Size connection pools across all replicas and workers against the PostgreSQL connection budget.
 
-Rules:
+Use the strangler fig pattern to move one responsibility at a time. Analytics is the first candidate because it already has an asynchronous interface and a worker whose backlog and resource consumption can be measured. Its extracted service owns analytics storage and migrations. Separate databases and credentials can start on one PostgreSQL instance to fit the VPS budget. Measure shared CPU, I/O, and failure exposure before claiming infrastructure isolation.
 
-- Multiple API replicas share one PostgreSQL primary and one Redis. All application nodes are stateless; no local disk or process memory is required for correctness.
-- Short-code uniqueness, duplicate aliases, and other cluster-wide invariants are enforced by database constraints. Application-level existence checks are optimizations, not guarantees.
-- Migrations run once as part of deployment, before new application replicas start. Applied migrations are append-only in shared environments.
-- A worker pool claims jobs atomically. Duplicate processing must be safe (idempotent consumers) because at-least-once delivery is the default assumption.
-- Readiness checks (`/readyz`) verify database and Redis connectivity so the load balancer only routes traffic to nodes that can serve it.
-- Request IDs and structured logs make requests traceable across replicas.
-- Distributed rate limiting uses shared state in Redis, not per-node counters.
-
-**Microservices stance.** The project does not adopt microservices wholesale. When a component genuinely diverges — for example, analytics ingestion has a different scaling profile from redirects — it can be extracted incrementally with the strangler fig pattern: preserve the public HTTP contract, move one responsibility out, give it its own data ownership, communicate through an event stream, and document the migration. The first natural extraction candidate is the analytics pipeline. A distributed monolith (services sharing a database or communicating through synchronous call chains) is explicitly avoided.
-
-**Extraction order and guardrails.** Analytics is first because its scaling profile and delivery semantics are naturally asynchronous. A redirect/read-path service is a later candidate only if load evidence shows it needs independent scaling, and it requires a data-distribution design (read model or replication) because redirects must not call the link-management service synchronously. Authentication is a candidate only when a product or team boundary justifies it. Every extraction needs a measured trigger, an ADR, its own data ownership, an asynchronous or versioned interface, failure testing, and a rollback plan. Do not split services that share a database; that is a distributed monolith, not microservices.
+Keep link creation, alias uniqueness, lifecycle, and idempotency together. Evaluate redirect extraction only if the scaled monolith shows that redirects need independent scaling. The redirect service would consume link changes and maintain a local projection of destination, expiration, and active state. Its design needs a measurable bound on stale updates and deactivations, a replay strategy, and explicit behavior when the projection falls behind. Keep redirects independent of a synchronous call to link management. Evaluate authentication separately if product ownership or release needs justify it.
 
 ## 4. Product functionality and implementation roadmap
 
@@ -439,6 +427,7 @@ The seven current GitHub issues are organized as follows. CORE-04 is split into 
 
 **CORE-04a / GitHub #4 — Create short-link API (basic create)**
 
+- Let link management own the create operation, collision policy, and persistence. Pass the request context through to PostgreSQL and keep database errors and generated types inside the adapter. This operation stays local when analytics is extracted.
 - Start at the PostgreSQL adapter: add `sqlc.yaml` with the Goose migrations as schema input and `sql_package: "pgx/v5"`. Write the first named query, `CreateLink :one`, as an `INSERT … RETURNING` in `internal/repository/postgres/queries/`.
 - Pin the `sqlc` CLI version, document `sqlc generate`, and check generated Go into `internal/repository/postgres/sqlcgen/`. Normal builds should not need the generator; once CI exists, regenerate with the pinned version and fail on drift.
 - Wrap the generated query in the handwritten adapter. Translate SQLSTATE `23505` for the short-code unique constraint into the code-conflict error; the service retries generated codes and returns a conflict for custom aliases.
@@ -483,6 +472,7 @@ Contract and tests:
 
 **CORE-05 / GitHub #5 — Redirect endpoint**
 
+- Keep redirect resolution behind a narrow Go operation that applies expiration and active-state rules. Pass the request context through to storage and cover these rules at the operation's interface. Add event intake when analytics work starts in Phase 4.
 - Implement `GET /{code}`.
 - Redirect existing links.
 - Return 404 for unknown codes.
@@ -499,8 +489,8 @@ Cross-cutting deliverables, not product features. Some can start earlier; none s
 - **CI, immediately:** GitHub Actions running formatting checks, `go vet ./...`, `go test -race ./...`, and `govulncheck ./...`. Expand with integration tests and image publishing later.
 - **Containerized API:** a multi-stage Dockerfile plus an API service in Compose, so `docker compose up` runs the full stack. Migrations stay a deploy step, never an application-startup action.
 - **API contract:** a checked-in `docs/openapi.yaml` for create and redirect, with request/response examples. `oapi-codegen` remains optional.
-- **ADRs:** create `docs/adr/` and record the decisions already made — modular monolith, standard-library HTTP, Base58 generation, the database constraint as the uniqueness authority, application-owned timestamps, the dependency policy, and `pgx` with `sqlc`. One ADR per significant decision from here on.
-- **Performance baseline:** Go benchmarks for code generation and the redirect path, plus a `k6` or `vegeta` run. Publish the numbers in the README; Phase 5 deepens the methodology.
+- **ADRs:** `docs/adr/` is established; [ADR 0001](adr/0001-use-sqlc-for-postgresql-access.md) records the `pgx` with `sqlc` decision. Record the remaining established decisions — modular monolith, standard-library HTTP, Base58 generation, the database constraint as the uniqueness authority, application-owned timestamps, and the dependency policy — as individual ADRs. One ADR per significant decision from here on.
+- **Performance baseline:** Go benchmarks for code generation and the redirect path, plus a `k6` or `vegeta` run. Record the workload, host resources, replica count, and connection pool settings so Phase 6 can repeat the run. Publish the numbers in the README.
 - **First deployment:** API, PostgreSQL, and Caddy with HTTPS on the VPS, migrations applied as a deploy step, health checked, live URL in the README. This is the strongest single portfolio signal; do not wait until every feature exists.
 - **README as landing page:** purpose, architecture, quickstart, API examples, configuration, trade-offs with ADR links, benchmark results, and status.
 
@@ -554,7 +544,7 @@ Planned capabilities:
 
 PostgreSQL remains the source of truth. Redis must never become the only place where important link data exists.
 
-Candidate client: `redis/go-redis/v9`. Distributed rate limiting (Phase 6) requires Redis atomic operations; `golang.org/x/time/rate` remains a single-node tool, not a substitute.
+Candidate client: `redis/go-redis/v9`. Use Redis atomic operations for shared rate limits and verify the aggregate limit across replicas in Phase 6. `golang.org/x/time/rate` operates within one process.
 
 ### Phase 4 — Analytics, event broker and background processing
 
@@ -564,14 +554,16 @@ Planned capabilities:
 - Collect timestamps and relevant request metadata.
 - Avoid blocking redirect responses on analytics writes.
 - Process events asynchronously.
-- Deliver events through a transactional outbox and an event broker; assume at-least-once delivery and make consumers idempotent.
+- Decide the click-ingestion durability and latency budget. A redirect has no link write to pair with an outbox insert. Compare bounded-time broker publication with a durable intake and relay. Record the redirect behavior during intake failure and measure any dropped events. Use a transactional outbox for events coupled to link changes when those events are introduced.
+- Define a versioned event envelope with a stable event ID, link identifier, and occurrence time. Specify compatibility, retention, and replay before another deployable consumes the stream.
+- Give analytics its own aggregate tables and have the worker use the event payload. Make deduplication and the aggregate update atomic, then acknowledge the broker message after commit. Test replay, worker interruption, and duplicate delivery.
 - Select the broker in this phase and record the decision in an ADR; candidates are listed in §3.4.
 - Propagate request and trace identifiers through events so API and worker logs and traces correlate.
 - Aggregate click statistics.
 - Provide link-level analytics.
 - Design retention and cleanup policies.
 
-The background worker is a separate executable but belongs to the same modular monolith project until Phase 6 extracts the analytics pipeline.
+Run the worker as a separate executable and scale it independently while it still shares the monolith release. Its measured resource usage and backlog inform the Phase 7 extraction decision.
 
 ### Phase 5 — Operations, performance and production readiness
 
@@ -579,8 +571,8 @@ Planned capabilities:
 
 - Prometheus metrics.
 - Grafana dashboards.
-- Request latency metrics.
-- Error rates.
+- Latency and error rates by operation (create, redirect, and analytics where exposed).
+- Worker throughput, consumer lag, retries, dropped click events, and datastore saturation.
 - Database connection metrics.
 - Redis metrics.
 - Structured operational logs.
@@ -595,31 +587,30 @@ Planned capabilities:
 
 Candidate tooling: `prometheus/client_golang` for metrics exposition; `golangci-lint` and `govulncheck` as CI gates; `k6` or `vegeta` for the load tests. All are evaluated under the dependency policy when this phase starts.
 
-### Phase 6 — Distributed deployment and selective extraction (stretch)
+### Phase 6 — Horizontal scaling of the modular monolith
 
-Planned after the core product, Redis, and analytics phases are working. Purpose: demonstrate credible distributed-systems engineering without adopting microservices wholesale.
+1. Record single-replica throughput, p95/p99 latency, errors, database connections and saturation, Redis hit rate, and worker lag under a repeatable mix of creates and redirects. Define the capacity and latency targets before comparing runs.
+2. Deploy two or more replicas of the same image behind Caddy or a load balancer. Start on the VPS to validate routing and shared-state correctness. Use distinct hosts if the experiment requires additional hardware capacity or host-failure tolerance. Record the host layout with the results.
+3. Test duplicate aliases and idempotency across replicas, distributed rate limits, and worker replay. Exercise rolling replacement, replica loss, a Redis outage, and recovery from a worker outage. Run schema migrations once per release and use additive changes while old and new replicas coexist.
+4. Repeat the baseline workload and report throughput, tail latency, error rate, resource usage, and the next bottleneck. Add OpenTelemetry tracing across HTTP, datastore calls, and stream processing so Phase 7 has visibility before the first cutover.
 
-**Status: optional stretch.** Enter this phase only after Phases 1–5 are complete and a measured trigger exists — for example, analytics ingestion affecting redirect latency, or a load test exposing a specific bottleneck. Prefer deepening Phase 5 evidence over starting this phase; an executed extraction with documented evidence is stronger than several half-built distributed components.
+Exit criteria: multiple replicas serve traffic, correctness and failure tests pass, and the benchmark records both the gain from replicas and the constraint that remains. Single-host results establish process-level behavior. Host resilience requires a separate multi-host test.
 
-Planned capabilities:
+### Phase 7 — Incremental microservice decomposition
 
-- Deploy two or more stateless API replicas behind a load balancer or reverse proxy, sharing one PostgreSQL primary and one Redis.
-- Readiness checks and rolling deployments; migrations applied as a deploy step before new replicas start.
-- Distributed rate limiting backed by Redis with atomic operations.
-- Operate the analytics pipeline as an independently deployable worker or service with consumer groups, idempotent consumers, and its own data ownership; the outbox and broker were established in Phase 4.
-- Document the strangler migration and its trade-offs: preserved HTTP and event contracts, the new service's data ownership, rollout, and rollback.
-- OpenTelemetry tracing from the HTTP request through database and Redis access to stream consumption.
-- Failure testing: kill a replica, simulate a Redis outage, force duplicate delivery, and verify the system degrades predictably.
-- Load testing with published p95/p99 latency, throughput, and cache-hit-ratio evidence.
-- Architecture decision records and an updated architecture diagram in the repository.
+1. Use Phase 6 results to establish an extraction goal, such as keeping redirect latency within target while analytics catches up under load. Write an ADR comparing the existing separately scalable worker with an independently released service that owns its data. Record the expected improvement, operating cost, and acceptance criteria.
+2. Extract analytics first if it can demonstrate the goal. Keep the existing public HTTP contract. Deploy the new consumer with its own credentials, datastore, migrations, and release pipeline. If analytics results are exposed over HTTP, define a versioned read interface and its timeout and availability contract.
+3. Backfill from a consistent snapshot with a known stream position, or replay retained events into the new datastore. Run a separate consumer group during validation so the current worker keeps serving. Compare counts and lag at a common position, accounting for duplicates and late events.
+4. Switch analytics reads to the new service after it catches up. Keep the prior read path and consumer available for the rollback window. Exercise reversal and verify that the older store can catch up within that window. Retire the old path after the agreed window and reconciliation.
+5. Repeat the scaled-monolith benchmark and independently vary analytics capacity. Test broker and analytics datastore failures, verify the declared redirect degradation behavior, and record latency, lag, recovery time, and operating cost. Use the results to decide whether another extraction earns its own milestone.
 
-Exit criteria: multiple replicas serve traffic; analytics are processed asynchronously by an independently deployable component; traces span the whole path; extraction rationale and failure behavior are documented.
+Exit criteria: analytics can be deployed, scaled, and rolled back independently, it owns its data, and the before/after evidence records whether the extraction met its stated goal.
 
 **Roadmap note:** These later phases are the agreed product direction. They are not all represented by currently opened GitHub issues. The actual GitHub backlog should be expanded incrementally as each phase approaches.
 
 ## 5. Development workflow
 
-This is an important part of the project. We are not just writing code; we are practicing a realistic engineering workflow that can be discussed in backend interviews.
+The [working agreement](../AGENTS.md#working-agreement--tech-lead-and-teaching-mode) assigns implementation and verification to the maintainer and technical guidance, review, and documentation to the agent.
 
 ### 5.1 Issue-driven development
 
@@ -644,19 +635,19 @@ The workflow:
    Inspect relevant packages, interfaces, tests, configuration, and existing conventions before proposing changes.
 3. **Discuss the design**
 
-   Explain the proposed implementation, important trade-offs, and any new dependencies before making substantial architectural changes.
+   The agent compares options, recommends an approach, and drafts a skeleton and acceptance criteria. Record consequential decisions in an ADR and agree on verification before implementation.
 4. **Implement incrementally**
 
-   Keep changes focused on the issue. Avoid unrelated refactoring and premature abstractions.
+   The maintainer writes the implementation and tests in reviewable increments.
 5. **Verify**
 
-   Run relevant unit tests, integration tests, formatting, static checks, and manual verification.
+   The maintainer runs the relevant checks. The agent helps interpret results and identify gaps.
 6. **Review**
 
-   Check error handling, concurrency, security, resource lifecycle, and maintainability.
+   The agent reviews correctness first, then idiomatic Go and design, and updates affected engineering documentation.
 7. **Commit and update GitHub**
 
-   Provide a clear commit message, update issue status, and document any remaining work.
+   The agent drafts a commit message and records remaining work. The maintainer controls commits, pushes, and issue updates.
 
 **Definition of done for every issue:** implementation and tests; `gofmt`, `go vet`, and `go test -race ./...` green; affected docs updated in the same change; errors classified and mapped to responses without leaking internals; no sensitive data logged; manual verification (curl, psql, or equivalent); and a focused commit message. A change you cannot explain line by line is not done.
 
@@ -870,208 +861,13 @@ Those are template placeholders, not actual schema migrations. They should be re
 
 ## 7. Production deployment architecture
 
-The agreed direction is to deploy on a conventional Linux VPS, without requiring AWS or Kubernetes.
-
-### 7.1 Production topology
-
-**Internet**
-
-HTTPS traffic
-
-**Caddy**
-
-Ports 80 / 443 · Automatic TLS
-
-**Private Docker network**
-
-**Go API**
-
-Port 8080
-
-**Worker**
-
-Background jobs
-
-**PostgreSQL**
-
-Private access
-
-**Redis**
-
-Private access
-
-**Event broker (candidate)**
-
-Analytics delivery · private access
-
-**Persistent storage and backups**
-
-Database volume · Backup files · Recovery procedures
-
-**Monitoring**
-
-Prometheus · Grafana · Application logs
-
-### 7.2 VPS considerations
-
-You previously described having a Tencent Cloud VM with:
-
-- 4 CPU cores.
-- 4 GB RAM.
-- 40 GB SSD.
-- 3 MB network bandwidth.
-
-This is the initial infrastructure constraint to keep in mind.
-
-We should avoid deploying a complicated stack that consumes resources without providing meaningful learning value.
-
-In particular:
-
-- Start with API + PostgreSQL + Caddy.
-- Introduce Redis only when implementing caching and rate limiting.
-- Introduce the worker when implementing analytics.
-- Monitor memory and disk consumption.
-- Avoid exposing PostgreSQL and Redis publicly.
-
-### 7.3 Deployment stages
-
-**Stage A — Local development**
-
-```
-Windows / WSL2
-    |
-    +-- Go API
-    |
-    +-- Docker Compose
-          |
-          +-- PostgreSQL
-```
-
-**Stage B — First VPS deployment**
-
-```
-Internet
-   |
-Caddy
-   |
-Go API
-   |
-PostgreSQL
-```
-
-Use Docker Compose, persistent volumes, environment configuration, and automatic HTTPS.
-
-**Stage C — Full application deployment**
-
-Add:
-
-- Redis.
-- Background worker.
-- Prometheus.
-- Grafana.
-- Operational dashboards.
-- Backup automation.
-
-**Stage D — Horizontal scale and selective extraction**
-
-- Two or more stateless API replicas behind a load balancer.
-- Shared PostgreSQL primary and shared Redis.
-- Worker pool with atomic job claiming and idempotent consumers.
-- Analytics extracted into its own deployable component with its own data ownership.
-- Distributed tracing and load-test evidence.
-- Migrations applied once per deployment, before new replicas start; no application-startup migrations.
-
-### 7.4 Production deployment workflow
-
-The intended release process is:
-
-1. Commit and push verified application changes.
-2. Run CI checks and tests.
-3. Build a versioned Docker image.
-4. Transfer or pull the image on the VPS.
-5. Back up the database before risky schema changes.
-6. Apply Goose migrations.
-7. Deploy the new API and worker versions.
-8. Check health endpoints and application logs.
-9. Verify redirects and database connectivity.
-10. Monitor metrics and retain a rollback path.
-
-Production requirements:
-
-- Secrets supplied through environment configuration, not source control.
-- Database and Redis only reachable through private networking.
-- PostgreSQL data stored in persistent volumes.
-- Backups stored separately from the VPS.
-- HTTPS enforced by Caddy.
-- Health checks used to detect failed deployments; readiness checks gate traffic to each replica.
-- Graceful shutdown to avoid abruptly terminating requests.
-- Migrations applied as a deploy step before new replicas start, never on application startup.
-- Rollouts replace replicas gradually and retain a rollback path.
-- No shared state in application process memory; sessions, caches, and rate limits live in PostgreSQL or Redis.
-- Database backup restoration tested periodically.
-
-### 7.5 Backup strategy
-
-The intended approach is PostgreSQL logical backups initially.
-
-Example:
-
-```
-pg_dump -Fc "$DATABASE_URL" > backup.dump
-```
-
-Restore:
-
-```
-pg_restore \
-  --clean \
-  --if-exists \
-  --dbname="$DATABASE_URL" \
-  backup.dump
-```
-
-Backups should eventually be automated and transferred off-server. We discussed S3-compatible object storage as a future possibility, but no specific provider has been selected.
-
-### 7.6 CI/CD
-
-CI/CD is introduced progressively rather than at the end of the project: a minimal GitHub Actions pipeline starts as soon as the first write endpoint exists, and expands in Phase 5. It is not yet an implemented deployment guarantee.
-
-The intended GitHub Actions pipeline:
-
-```
-Push / Pull Request
-       |
-       v
-Formatting and static checks
-       |
-       v
-Unit tests
-       |
-       v
-Integration tests
-       |
-       v
-Docker build
-       |
-       v
-Publish versioned image
-       |
-       v
-Production deployment
-       |
-       v
-Health verification
-```
-
-The pipeline's static and security gates are candidates for `golangci-lint` (linting) and `govulncheck` (dependency vulnerabilities). Both are tooling, not runtime dependencies. Stage 1 (Phase 1): formatting, vet, unit and race tests, `govulncheck`. Stage 2 (Phase 5): integration tests, Docker build and publishing, deployment automation.
-
-We should introduce automation progressively rather than spending too much time building deployment infrastructure before the core application exists.
+For production topology, VPS constraints, rollout, backups, and CI/CD, see the [deployment guide](DEPLOYMENT.md).
 
 ## 8. Important decisions and things not to change casually
 
 | Decision                          | Reason                                                     |
 | --------------------------------- | ---------------------------------------------------------- |
-| Modular monolith                  | Avoid unnecessary microservice complexity                  |
+| Modular monolith first            | Ship and measure the core product with in-process module calls |
 | PostgreSQL as source of truth     | Reliable persistence                                       |
 | Redis as a supporting component   | Performance and rate limiting, not primary storage         |
 | Go standard HTTP library          | Learn Go fundamentals and keep dependencies lean           |
@@ -1083,9 +879,9 @@ We should introduce automation progressively rather than spending too much time 
 | No AWS requirement                | Keep infrastructure accessible                             |
 | No premature Kubernetes           | Learn containerization and operations before orchestration |
 | Incremental issues                | Avoid oversized implementations and difficult reviews      |
-| Horizontal scaling over microservices | Deploy stateless replicas; avoid the microservice operational tax |
-| Selective extraction via strangler fig | Add distributed capability only when a measured need appears |
-| Event-driven analytics | Transactional outbox, at-least-once delivery, idempotent consumers; decouples ingestion and enables extraction |
+| Horizontal scaling before decomposition | Measure replicated-monolith capacity and identify the remaining bottleneck |
+| Incremental microservice decomposition | Use the strangler fig pattern and compare one extraction against the scaled baseline |
+| Event-driven analytics | Durable click intake, at-least-once delivery, and idempotent consumers provide a seam for extraction |
 | Observability | Structured logs, request IDs, metrics, and traces; required to debug a multi-component system |
 | Database constraints for cluster-wide invariants | Correctness under concurrency across nodes |
 | Idempotent create requests | Client opt-in via `Idempotency-Key`; the PostgreSQL record commits with the link, and keys are scoped per client |
@@ -1178,10 +974,10 @@ The following decisions should be made when their relevant implementation phases
 | Load-testing tool                       | `k6` versus `vegeta`; not selected |
 | Backup storage provider                 | Not selected     |
 | Production domain and TLS configuration | To be configured |
-| Microservice extraction triggers | Measured evidence required; analytics first, then only redirect/read path or auth with a data-ownership design |
-| Service extraction targets | No service-per-noun decomposition; shared databases are forbidden; each extraction needs its own data ownership |
+| Microservice extraction gates | Phase 6 baseline, a measurable goal for analytics, and evidence before further splits |
+| Service extraction targets | Analytics first. Require explicit data ownership and independently managed schemas, migrations, and credentials for each extraction. |
 | Event broker / message queue | Selected in Phase 4: Redis Streams (default candidate), NATS JetStream, RabbitMQ, or Kafka |
-| Message delivery semantics | Transactional outbox + at-least-once + idempotent consumers; designed in Phase 4 |
+| Message delivery semantics | At-least-once after durable acceptance, idempotent consumption, and an outbox for events coupled to writes |
 | Short-code collision strategy | Random code + unique constraint + retry for CORE-04; counter + FPE deferred to an ADR |
 | Tracing instrumentation and sampling | To be designed with OpenTelemetry in Phase 6 |
 | Multi-region or multi-primary database strategy | Out of scope until a concrete need exists |
@@ -1192,186 +988,7 @@ The next agent should not interpret these as permission to introduce arbitrary d
 
 ## 11. Instructions for the next AI coding agent
 
-The following is a ready-to-copy handoff prompt.
-
-### AI Agent Handoff — go-shorter
-
-You are continuing an existing Go URL shortener project. Your job is to act as a senior Go backend engineer and mentor, helping develop the project incrementally.
-
-#### Repository
-
-[https://github.com/gitgotgon/go-shorter](https://github.com/gitgotgon/go-shorter)
-
-Module: `github.com/gitgotgon/go-shorter`
-
-Branch: `main`
-
-The GitHub repository is the source of truth for implementation. The agreed project roadmap determines development order.
-
-#### Project objective
-
-Build a production-oriented, resume-worthy Go URL shortener demonstrating practical backend engineering skills.
-
-The project should eventually support:
-
-- URL shortening and redirects
-- PostgreSQL persistence
-- Redis caching and rate limiting
-- Link lifecycle management
-- Authentication and authorization
-- Analytics delivered through an outbox and message queue
-- Background processing
-- Monitoring and observability (metrics, logs, traces)
-- Production deployment
-- Horizontal scaling across multiple stateless nodes
-- Selective service extraction with independently deployable components
-
-#### Non-negotiable architecture decisions
-
-1. Use a modular monolith, not microservices.
-2. Apply hexagonal architecture / ports-and-adapters principles without overengineering.
-3. PostgreSQL is the source of truth.
-4. Redis is a supporting cache and rate-limiting component.
-5. Use Go's standard `net/http` library.
-6. Use Goose for database migrations.
-7. Use Docker Compose for local development and initial deployment.
-8. Use Caddy as the production reverse proxy and HTTPS provider.
-9. Use `log/slog` for structured logging.
-10. Plan for Prometheus and Grafana observability.
-11. Do not require AWS or Kubernetes.
-12. Keep domain logic independent of HTTP and database libraries.
-13. Keep the application horizontally scalable: stateless nodes, shared PostgreSQL and Redis, database constraints for cluster-wide invariants, and migrations as a deploy step.
-14. Do not rewrite as microservices wholesale. Extract selectively with the strangler fig pattern only when a measured trigger appears.
-15. Follow the dependency policy in §3.4: standard library first, narrow libraries only with a written rationale, and no dependencies in the domain layer.
-16. Optimize for portfolio depth: finish and evidence a vertical slice before starting the next phase; GitHub issues may be reordered or amended when justified.
-
-#### Current implementation checkpoint
-
-`CORE-03` is the last committed checkpoint (December 2, 2026). The next planned task is `CORE-04` — create the short-link API — split into 04a (basic create) and 04b (idempotent create).
-
-The existing application has configuration management, HTTP server setup, routing, health checks, structured logging, graceful shutdown, signal handling, HTTP timeouts, and Docker Compose PostgreSQL infrastructure. The link domain model (`internal/domain/link.go`) and the `links` schema with named integrity constraints are committed. The Base58 generator (`internal/domain/shortcode.go`) and its tests are present and committed. `go test -race ./...`, `go vet ./...`, and `gofmt` pass. Migration up/down was verified locally with Goose.
-
-Inspect the actual repository before assuming every detail is complete.
-
-#### Current GitHub backlog
-
-The current Core URL Shortening milestone contains:
-
-- #1 — 01 - Define link domain model (P0) — implemented
-- #2 — Implement database schema and migrations (P0) — implemented
-- #3 — Implement short-code generation (P0) — implemented and committed
-- #4 — Create short-link API (P0) — next: 04a basic create, then 04b idempotency
-- #5 — Implement redirect endpoint (P0)
-- #6 — CRUD and link lifecycle (P1)
-- #7 — Error handling and middleware (P1)
-
-#### Immediate next task
-
-Start with GitHub issue #4:
-
-[https://github.com/gitgotgon/go-shorter/issues/4](https://github.com/gitgotgon/go-shorter/issues/4)
-
-Start 04a with the `sqlc`-backed PostgreSQL adapter and its first `CreateLink` query (see §4). Then wire up the service and HTTP endpoint for custom aliases, `409 Conflict` for duplicate aliases, optional expiration, and the insert-retry-on-`23505` collision loop using `errors.Is`. Once basic create works end to end, implement 04b from the design in §4: optional `Idempotency-Key`, a PostgreSQL-backed record committed in the same transaction as the link, replay and conflict semantics, and multi-node tests.
-
-Do not skip ahead to redirect endpoints, Redis, or analytics before the creation path works end to end.
-
-After CORE-05, complete the portfolio baseline in §4 — CI, containerized API, OpenAPI, ADRs, performance baseline, and first deployment — before or alongside CORE-06/07. It is part of Phase 1, not optional polish.
-
-#### Future roadmap
-
-Phase 1: Core URL shortening.
-
-Phase 2: Authentication and security.
-
-Phase 3: Redis caching and performance.
-
-Phase 4: Analytics, event broker/message queue, and background processing.
-
-Phase 5: Production readiness, observability, load testing, CI/CD, backups, and optimization.
-
-Phase 6: Distributed deployment, multi-node hardening, distributed tracing, and selective service extraction (optional stretch).
-
-Expand the GitHub backlog incrementally as phases approach.
-
-#### Development workflow
-
-For every issue:
-
-1. Inspect the current repository and Git status.
-2. Read the GitHub issue and its acceptance criteria.
-3. Check dependencies and existing implementation.
-4. Explain the proposed design and trade-offs.
-5. Implement only the relevant scope.
-6. Write appropriate tests.
-7. Run formatting, tests, and relevant static checks.
-8. Review the changes for correctness and maintainability.
-9. Update every document affected by the change: `docs/PROJECT_PLAN.md` for status and design, `AGENTS.md` for architecture and working rules, and `README.md` for project structure.
-10. Summarize files changed, implementation decisions, and verification results.
-11. Provide a suggested commit message.
-
-Do not commit or push without the user's approval.
-
-Never overwrite uncommitted user changes.
-
-#### Mentoring requirements
-
-The user is learning Go backend engineering and wants to understand real production engineering practices.
-
-Do not merely generate code.
-
-When explaining a design choice, present the background and the available options first, then the trade-offs and the recommendation. Do not lead with the recommendation and justify it afterward.
-
-Explain:
-
-- Why a particular design is appropriate.
-- What alternatives exist.
-- What trade-offs are involved.
-- How production systems handle the problem.
-- Which Go language features are being used.
-- How the implementation can be tested.
-
-Prefer teaching practical engineering concepts through the actual project.
-
-Avoid:
-
-- Overengineering.
-- Premature abstractions.
-- Unnecessary dependencies.
-- Large unrelated refactors.
-- Implementing future phases prematurely.
-
-#### Production direction
-
-The initial deployment target is a Linux VPS using Docker Compose:
-
-Internet → Caddy → Go API → PostgreSQL.
-
-It must remain compatible with horizontal scaling: multiple stateless API replicas behind a load balancer, one PostgreSQL primary, shared Redis, and a worker pool. Redis, background workers, Prometheus, Grafana, and selective service extraction will be added incrementally.
-
-Use persistent database storage, private networking, environment-based secrets, automated backups, HTTPS, health checks, readiness checks, and graceful shutdown. Run migrations as a deploy step before new replicas start; never migrate automatically at application startup. Do not keep correctness-critical state in process memory.
-
-Microservices are not a goal. When a component has a genuinely different scaling profile or availability requirement, extract it incrementally with the strangler fig pattern and give it its own data ownership. Avoid a distributed monolith.
-
-AWS is not a requirement.
-
-#### First action
-
-Inspect the latest state of the GitHub repository, including:
-
-- `go.mod`
-- `cmd/api/main.go`
-- `internal/config`
-- `internal/domain`
-- `internal/http`
-- `migrations`
-- `compose.yaml`
-- `.env.example`
-- README
-- `docs/PROJECT_PLAN.md`
-
-Then assess readiness for CORE-04.
-
-Continue from the existing implementation. Do not recreate the foundation or redesign the architecture without a concrete reason.
+Start with the [tech-lead working agreement](../AGENTS.md#working-agreement--tech-lead-and-teaching-mode). Then check the working tree and recent commits against the [current checkpoint](#2-current-repository-state-and-progress) and the [implementation roadmap](#4-product-functionality-and-implementation-roadmap).
 
 ## 12. Project status at a glance
 
@@ -1386,10 +1003,7 @@ Continue from the existing implementation. Do not recreate the foundation or red
 | Redis and performance                | Planned              |
 | Analytics, event broker and background processing | Planned — broker selected in Phase 4 |
 | Operations, observability and production readiness | Planned — metrics/logs in Phase 5, tracing in Phase 6 |
-| Distributed deployment and selective extraction | Optional stretch — only after Phases 1–5, with a measured trigger |
+| Horizontal scaling of the modular monolith | Planned in Phase 6, after production readiness |
+| Incremental microservice decomposition | Planned in Phase 7, gated by the Phase 6 baseline and an extraction goal |
 
 Qualitative roadmap status, not measured implementation percentages.
-
-**My recommendation for transferring this project:** Give the next agent both this document and access to the GitHub repository. The handoff prompt provides architectural continuity, while the actual source code and GitHub issues establish what has really been implemented.
-
-One important rule: never let the new agent assume that a planned feature is already implemented just because it appears in this roadmap.

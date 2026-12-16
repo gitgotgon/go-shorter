@@ -23,6 +23,8 @@ A scalable URL shortener featuring short-link generation, redirection, analytics
 
 Implemented: configuration, HTTP server lifecycle, health checking, the link domain model, the PostgreSQL `links` schema, and Base58 short-code generation. The link-creation and redirect API endpoints are next.
 
+The deployment roadmap starts with one modular monolith on a VPS, then scales it horizontally and benchmarks the replicated deployment. Incremental decomposition follows, with analytics as the first microservice candidate. [Project plan](docs/PROJECT_PLAN.md) · [Deployment guide](docs/DEPLOYMENT.md)
+
 ## Setup
 
 ### Prerequisites
