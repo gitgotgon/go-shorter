@@ -16,7 +16,8 @@ A scalable URL shortener featuring short-link generation, redirection, analytics
 - `internal/config` - application configuration
 - `internal/domain` - link entity, lifecycle rules, and Base58 short-code generation
 - `internal/http` - HTTP routing and API components
-- `migrations` - database schema migrations
+- `sql/migrations` - database schema migrations
+- `sql/queries` - handwritten queries for sqlc
 - `deployments` - deployment and container configuration
 
 ## Status
@@ -34,3 +35,13 @@ The deployment roadmap starts with one modular monolith on a VPS, then scales it
 ### Steps
 
 1. copy `.env.example` to `.env`, change `POSTGRES_PASSWORD` to the password of your choice.
+
+### PostgreSQL integration tests
+
+Start Docker and make sure the Goose CLI is on your `PATH`. From the repository root, run:
+
+```sh
+go test -tags=integration ./internal/repository/postgres -count=1 -v
+```
+
+Testcontainers starts PostgreSQL on a mapped port, applies the migrations in `sql/migrations` through Goose, and removes the container when the test ends. Use `go test ./...` for the unit test suite.

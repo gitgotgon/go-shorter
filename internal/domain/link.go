@@ -22,6 +22,9 @@ const (
 	MaxURLLength = 2048
 )
 
+// ErrShortCodeTaken reports that a link with the same short code already exists.
+var ErrShortCodeTaken = errors.New("short code already taken")
+
 // Errors returned by [NewLink]. Use [errors.Is] to classify them.
 var (
 	// ErrInvalidShortCode is returned when a short code is empty, too long, or

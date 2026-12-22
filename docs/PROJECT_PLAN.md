@@ -69,7 +69,9 @@ go-shorter/
 │   ├── config/
 │   ├── domain/
 │   └── http/
-├── migrations/
+├── sql/
+│   ├── migrations/
+│   └── queries/
 ├── docs/
 ├── deployments/
 ├── .env.example
@@ -119,7 +121,7 @@ The foundation phase is complete. The following capabilities have been implement
 Since the foundation checkpoint:
 
 - **CORE-01 — link domain model** (`internal/domain/link.go`): `Link` entity with internal ID, short code, original URL, timestamps, expiration, and active state. `NewLink` validates inputs and returns sentinel errors (`ErrInvalidShortCode`, `ErrInvalidURL`, `ErrExpirationNotInFuture`); `IsExpired` and `CanRedirect` express lifecycle rules. Unit tests are deterministic and the domain depends only on the standard library.
-- **CORE-02 — database schema and migrations** (`migrations/20261127062413_create_links.sql`): `links` table with a `BIGINT` identity primary key, unique `short_code VARCHAR(16)`, `original_url TEXT`, application-owned `created_at`/`updated_at` (no database defaults), nullable `expires_at`, and `active BOOLEAN`. Named constraints `links_short_code_not_blank` and `links_expires_after_created` enforce the domain invariants at the database level. Migration up/down and re-application were verified against local PostgreSQL with Goose.
+- **CORE-02 — database schema and migrations** (`sql/migrations/20261127062413_create_links.sql`): `links` table with a `BIGINT` identity primary key, unique `short_code VARCHAR(16)`, `original_url TEXT`, application-owned `created_at`/`updated_at` (no database defaults), nullable `expires_at`, and `active BOOLEAN`. Named constraints `links_short_code_not_blank` and `links_expires_after_created` enforce the domain invariants at the database level. Migration up/down and re-application were verified against local PostgreSQL with Goose.
 - **CORE-03 — short-code generation** (`internal/domain/shortcode.go`): `GenerateShortCodeBase58` returns cryptographically random Base58 codes. The alphabet has 58 symbols (`0`, `O`, `I`, and `l` are excluded), the default length is 8 (≈46.9 bits), and rejection sampling (`b & 0x3F`, rejecting 58–63) avoids modulo bias. Tests cover length, alphabet membership, invalid lengths, the default length, and concurrent generation under `-race`. The generator calls `crypto/rand` directly, so deterministic byte-stream and reader-failure tests are not possible without an injectable reader; this is a known testability trade-off. Implementation and tests are committed.
 
 The initial migration was consolidated in place during local development (constraints and timestamp ownership folded into the original file). This is acceptable only while no shared or deployed database has applied it. Once any environment beyond local development exists, migrations become strictly append-only.
@@ -275,7 +277,6 @@ go-shorter/
 │   │
 │   ├── repository/
 │   │   └── postgres/          # Handwritten adapter
-│   │       ├── queries/       # Handwritten SQL
 │   │       └── sqlcgen/       # Generated Go
 │   │
 │   ├── cache/
@@ -288,7 +289,9 @@ go-shorter/
 │   │
 │   └── worker/
 │
-├── migrations/
+├── sql/
+│   ├── migrations/           # Goose migrations
+│   └── queries/              # Handwritten SQL for sqlc
 │
 ├── deployments/
 │   ├── Dockerfile
@@ -315,6 +318,7 @@ The guiding principle is to introduce packages when actual responsibilities emer
 | Database driver  | `pgx/v5` (`pgxpool`)        | Runtime PostgreSQL access and typed SQLSTATE errors for collision detection; planned for CORE-04a. |
 | Typed SQL        | [`sqlc`](https://docs.sqlc.dev/) | Build-time generator for typed Go bindings over handwritten SQL; selected for CORE-04a, not yet integrated. |
 | Migrations       | Goose                       | Version-controlled schema changes       |
+| Database integration tests | Testcontainers for Go | Disposable PostgreSQL with Goose migrations. See [ADR 0002](adr/0002-use-testcontainers-for-postgresql-tests.md). |
 | Idempotency      | PostgreSQL-backed key table | Atomic with link creation; no new dependency |
 | Cache            | Redis                       | Read caching and rate limiting          |
 | Containerization | Docker                      | Reproducible environments               |
@@ -332,7 +336,6 @@ The guiding principle is to introduce packages when actual responsibilities emer
 
 | Problem | Candidate | Evaluation note |
 | --- | --- | --- |
-| Integration-test database | `testcontainers-go` | Disposable real PostgreSQL per test run; heavier than env-guarded tests against the Compose database. |
 | Short-code obfuscation / zero-collision generation | Format-preserving encryption (FF1/FF3-1) | Deferred. Requires a vetted crypto library, key management and rotation, and a sequence for the counter; custom aliases still share the namespace. Do not hand-roll. |
 | Event broker / message queue | Redis Streams, NATS JetStream, RabbitMQ, Kafka | Selected in Phase 4 with an ADR. Redis Streams is the low-ops default because Redis is already in the stack; Kafka is heavier to run on a small VPS. |
 | Test assertions and diffs | `go-cmp` | Readable diffs; test-only ergonomics. Adopt only when hand-written comparisons get noisy. |
@@ -428,7 +431,7 @@ The seven current GitHub issues are organized as follows. CORE-04 is split into 
 **CORE-04a / GitHub #4 — Create short-link API (basic create)**
 
 - Let link management own the create operation, collision policy, and persistence. Pass the request context through to PostgreSQL and keep database errors and generated types inside the adapter. This operation stays local when analytics is extracted.
-- Start at the PostgreSQL adapter: add `sqlc.yaml` with the Goose migrations as schema input and `sql_package: "pgx/v5"`. Write the first named query, `CreateLink :one`, as an `INSERT … RETURNING` in `internal/repository/postgres/queries/`.
+- Start at the PostgreSQL adapter. Configure `sqlc.yaml` with `sql/migrations/` as schema input and `sql_package: "pgx/v5"`. Write the first named query, `CreateLink :one`, as an `INSERT … RETURNING` in `sql/queries/`.
 - Pin the `sqlc` CLI version, document `sqlc generate`, and check generated Go into `internal/repository/postgres/sqlcgen/`. Normal builds should not need the generator; once CI exists, regenerate with the pinned version and fail on drift.
 - Wrap the generated query in the handwritten adapter. Translate SQLSTATE `23505` for the short-code unique constraint into the code-conflict error; the service retries generated codes and returns a conflict for custom aliases.
 - Implement `POST /api/v1/links`.
@@ -488,7 +491,7 @@ Cross-cutting deliverables, not product features. Some can start earlier; none s
 
 - **CI, immediately:** GitHub Actions running formatting checks, `go vet ./...`, `go test -race ./...`, and `govulncheck ./...`. Expand with integration tests and image publishing later.
 - **Containerized API:** a multi-stage Dockerfile plus an API service in Compose, so `docker compose up` runs the full stack. Migrations stay a deploy step, never an application-startup action.
-- **API contract:** a checked-in `docs/openapi.yaml` for create and redirect, with request/response examples. `oapi-codegen` remains optional.
+- **API contract:** [the checked-in OpenAPI spec](../api/openapi.yaml) covers create and redirect, with request/response examples. `oapi-codegen` remains optional.
 - **ADRs:** `docs/adr/` is established; [ADR 0001](adr/0001-use-sqlc-for-postgresql-access.md) records the `pgx` with `sqlc` decision. Record the remaining established decisions — modular monolith, standard-library HTTP, Base58 generation, the database constraint as the uniqueness authority, application-owned timestamps, and the dependency policy — as individual ADRs. One ADR per significant decision from here on.
 - **Performance baseline:** Go benchmarks for code generation and the redirect path, plus a `k6` or `vegeta` run. Record the workload, host resources, replica count, and connection pool settings so Phase 6 can repeat the run. Publish the numbers in the README.
 - **First deployment:** API, PostgreSQL, and Caddy with HTTPS on the VPS, migrations applied as a deploy step, health checked, live URL in the README. This is the strongest single portfolio signal; do not wait until every feature exists.
@@ -712,9 +715,9 @@ go vet ./...
 gofmt -w .
 ```
 
-Integration tests should use a reproducible database environment, preferably Docker Compose.
+Repository integration tests run with the `integration` build tag. Testcontainers starts a fresh PostgreSQL instance and Goose applies the same migrations as in development. See the [test command](../README.md#postgresql-integration-tests).
 
-When env-guarded integration tests stop being enough, evaluate `testcontainers-go` for disposable PostgreSQL instances. `go-cmp` is an optional candidate for readable assertion diffs. Neither is adopted yet; both are listed in the §3.4 candidates table.
+`go-cmp` remains a candidate for readable assertion diffs in §3.4.
 
 ### 5.4 Engineering conventions
 
@@ -838,11 +841,11 @@ Test rollback
 Example:
 
 ```
-goose -dir migrations postgres "$DATABASE_URL" up
+goose -dir sql/migrations postgres "$DATABASE_URL" up
 
-goose -dir migrations postgres "$DATABASE_URL" status
+goose -dir sql/migrations postgres "$DATABASE_URL" status
 
-goose -dir migrations postgres "$DATABASE_URL" down
+goose -dir sql/migrations postgres "$DATABASE_URL" down
 ```
 
 Use the appropriate connection configuration and Goose version for the actual project setup.
@@ -964,7 +967,6 @@ The following decisions should be made when their relevant implementation phases
 | Authentication mechanism                | Not finalized    |
 | Password hashing library                | Not selected     |
 | API token versus session design         | Not finalized    |
-| Integration-test database               | `testcontainers-go` versus env-guarded Compose tests; not selected |
 | API contract tooling                    | OpenAPI + `oapi-codegen`; optional |
 | Redis cache invalidation strategy       | To be designed   |
 | Analytics event delivery mechanism      | Not selected     |

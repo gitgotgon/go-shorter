@@ -1,0 +1,9 @@
+package: oapigen
+output: internal/http/oapigen/api.gen.go
+generate:
+  models: true
+  std-http-server: true
+  strict-server: true
+output-options:
+  include-operation-ids:
+    - createLink
