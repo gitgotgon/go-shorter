@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/oapi-codegen/oapi-codegen/v2.9.0/configuration-schema.json
-package: api
+package: oapigen
 generate:
     std-http-server: true
     models: true
-output: gen.go
+output: api.gen.go

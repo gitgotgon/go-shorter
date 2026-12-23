@@ -54,19 +54,22 @@ Run the commands below from the repository root. The dependency commands record 
 1. **Write the API contract.** Define the create request, public response, status codes, and examples in `api/openapi.yaml`. The spec also describes redirects and idempotency, which are separate implementation steps. [OpenAPI contract](../api/openapi.yaml)
 2. **Pin the generator.** Register sqlc as a Go tool so contributors use the module version recorded in the repo. [Go module](../go.mod)
 
-   ```sh
-   go get -tool github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
-   ```
+    ```sh
+    go get -tool github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
+    ```
 
 3. **Connect the schema and queries.** In the root `sqlc.yaml`, set `engine: postgresql`, `schema: sql/migrations/`, and `queries: sql/queries/`. Under `gen.go`, use `sql_package: pgx/v5`, `package: sqlcgen`, and `out: internal/repository/postgres/sqlcgen`. Add the `-- name: CreateLink :one` query and run `go tool sqlc generate`. Generation reads the migration files and can run before starting PostgreSQL. [sqlc config](../sqlc.yaml) · [CreateLink query](../sql/queries/links.sql)
 4. **Wrap the generated query.** Put the handwritten adapter in `internal/repository/postgres/link_repository.go`. Its constructor passes a `*pgxpool.Pool` to `sqlcgen.New`. Its `CreateLink` method takes a context and a `domain.Link`, converts them into the generated call, then maps the returned row and errors back to domain types. [PostgreSQL adapter](../internal/repository/postgres/link_repository.go)
 5. **Add the PostgreSQL Testcontainers module.** The setup helper imports the PostgreSQL module to start the database and the core package to register container cleanup. [Testcontainers ADR](adr/0002-use-testcontainers-for-postgresql-tests.md)
 
-   ```sh
-   go get github.com/testcontainers/testcontainers-go/modules/postgres@v0.45.0
-   ```
+    ```sh
+    go get github.com/testcontainers/testcontainers-go/modules/postgres@v0.45.0
+    ```
 
 6. **Give the repository tests a fresh database.** Put `setupTestPostgres` in `postgres_setup_test.go` and use the `integration` build tag on both test files. The helper starts `postgres:19`, waits for readiness, and gets a connection URL from the container. It passes that URL to the Goose subprocess, applies `sql/migrations`, then opens and pings the pool. `TestLinkRepository_CreateLink` calls setup once and shares the pool across its subtests. Start Docker, put Goose on your `PATH`, and use the command in the README. The helper supplies the test connection URL itself. [Test setup](../internal/repository/postgres/postgres_setup_test.go) · [Run the tests](../README.md#postgresql-integration-tests)
+
+7. **oapi-codegen**
+   OpenAPI specification defined what the API looks like. Handler define what the API does.
 
 #### API first and SQL first fit together
 
